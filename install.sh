@@ -2,9 +2,9 @@
 set -eu
 
 # Universal installer for `mri` (macOS Apple Silicon, Linux x86_64, Linux arm64)
-# Usage: curl -fsSL https://raw.githubusercontent.com/frannjs/mri/main/install.sh | sh
+# Usage: curl -fsSL https://raw.githubusercontent.com/heves-si/mri/main/install.sh | sh
 
-REPO="frannjs/mri"
+REPO="heves-si/mri"
 INSTALL_DIR="${MRI_INSTALL_DIR:-$HOME/.local/bin}"
 
 OS="$(uname -s)"

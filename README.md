@@ -1,20 +1,16 @@
 <div align="center">
 
-<img src="docs/assets/mri.svg" alt="mri" width="220">
+<img src="docs/assets/logo.svg" alt="mri" width="220">
 
 **A stupidly fast, zero-dependency scanner & 28 GiB/s SWAR weight auditor for LLM checkpoints — written in pure [Blood](https://blood-lang.org).**
 
-[![CI](https://github.com/frannjs/mri/actions/workflows/ci.yml/badge.svg)](https://github.com/frannjs/mri/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/github/v/release/frannjs/mri?color=e11d48)](https://github.com/frannjs/mri/releases)
+[![CI](https://github.com/heves-si/mri/actions/workflows/ci.yml/badge.svg)](https://github.com/heves-si/mri/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/heves-si/mri?color=e11d48)](https://github.com/heves-si/mri/releases)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![Blood 0.0.26](https://img.shields.io/badge/blood-0.0.26-9f1239.svg)](.blood-version)
 [![Zero Unsafe](https://img.shields.io/badge/unsafe-0-10b981.svg)](#why-blood)
 
 [Install](#get-started) · [Commands](#commands) · [Benchmarks](#benchmarks) · [Examples](#examples) · [Why Blood](#why-blood) · [Architecture](#architecture)
-
-<br>
-
-<img src="docs/assets/demo.png" alt="mri live terminal output" width="760">
 
 </div>
 
@@ -38,7 +34,7 @@
 ### One-line install (macOS Apple Silicon, Linux x86-64, Linux ARM64)
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/frannjs/mri/main/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/heves-si/mri/main/install.sh | sh
 ```
 
 ### Build from source (requires [Blood](https://blood-lang.org) `0.0.26`)
@@ -47,7 +43,7 @@ curl -fsSL https://raw.githubusercontent.com/frannjs/mri/main/install.sh | sh
 curl -fsSL https://blood-lang.org/install.sh | sh
 export PATH="$HOME/.blood/bin:$PATH"
 
-git clone https://github.com/frannjs/mri && cd mri
+git clone https://github.com/heves-si/mri && cd mri
 blood check .
 blood lint .
 blood test --engine native .
@@ -286,12 +282,9 @@ mri/
 ├── format.blood                  # Unaligned LE loads, JSON escaping, byte/param/bpw formatting
 ├── tests.blood                   # 12 native LLVM unit + SWAR + MemFs + std.Tape property tests
 ├── install.sh                    # Universal 1-line installer (macOS arm64, Linux x86_64/arm64)
-├── bench/
-│   ├── benchmark.sh              # Reproducible benchmark suite vs clang -O3 C & Python safetensors
-│   └── gen_assets.py             # Generates verified live terminal screenshot & matplotlib chart
+├── bench/benchmark.sh            # Reproducible benchmark suite vs clang -O3 C & Python safetensors
 ├── docs/assets/
-│   ├── mri.svg                   # Minimalist vector logo
-│   ├── demo.png                  # Real live terminal output screenshot (2x Retina)
+│   ├── logo.svg                  # Minimalist vector logo
 │   └── benchmarks.png            # Matplotlib verified benchmark chart (2x Retina)
 ├── .github/workflows/
 │   ├── ci.yml                    # Check, lint, native test & ThinLTO build CI
