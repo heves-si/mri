@@ -12,6 +12,10 @@
 
 [Install](#get-started) · [Commands](#commands) · [Benchmarks](#benchmarks) · [Examples](#examples) · [Why Blood](#why-blood) · [Architecture](#architecture)
 
+<br>
+
+<img src="docs/assets/screenshot.jpg" alt="mri live terminal screenshot on macOS" width="800">
+
 </div>
 
 > [!NOTE]
@@ -285,6 +289,7 @@ mri/
 ├── bench/benchmark.sh            # Reproducible benchmark suite vs clang -O3 C & Python safetensors
 ├── docs/assets/
 │   ├── logo.svg                  # Minimalist vector logo
+│   ├── screenshot.jpg            # Real macOS Terminal screenshot
 │   └── benchmarks.png            # Matplotlib verified benchmark chart (2x Retina)
 ├── .github/workflows/
 │   ├── ci.yml                    # Check, lint, native test & ThinLTO build CI

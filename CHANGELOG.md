@@ -2,6 +2,15 @@
 
 All notable changes to `mri` will be documented in this file.
 
+## [0.2.1] — 2026-12-30
+
+### Fixed
+- **Symlinked Hugging Face model directories (`dir.blood`):** `mri inspect`, `verify`, `vram`, `audit`, `diff`, and `meta` now follow symlinks pointing to model directories.
+
+### Docs
+- Moved canonical repository to [`heves-si/mri`](https://github.com/heves-si/mri).
+- Added real macOS Terminal screenshot and verified `matplotlib` benchmark chart.
+
 ## [0.2.0] — 2026-12-29
 
 Performance & weight-health release.
