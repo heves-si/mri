@@ -140,10 +140,10 @@ test "gguf v3 binary parser extracts metadata explicit head_dim quant blocks and
         assert m.dtype_counts.lookup("Q4_K") == .Some(1)
         assert m.dtype_counts.lookup("BF16") == .Some(1)
 
-        let est = estimate_vram(m, 4096, 1)
+        let est = estimate_vram(m, 4096, 1)?
         assert est.effective_head_dim == 128
-        assert est.kv_fp16_bytes == est.kv_q8_bytes * 2
-        assert est.kv_q8_bytes == est.kv_q4_bytes * 2
+        assert est.kv_fp16_bytes / 64 * 34 == est.kv_q8_bytes
+        assert est.kv_fp16_bytes / 64 * 18 == est.kv_q4_bytes
         assert est.total_fp16_bytes > est.weights_bytes
     }
 }
@@ -342,4 +342,128 @@ test "property: parsers never crash on arbitrary fuzzed bytes" (seed: u64, mut r
     let _ = try parse_gguf_bytes("fuzz.gguf", n, buf.view_of())
     let _ = try parse_safetensors_header("fuzz.safetensors", n + 8, buf.view_of())
     assert true
+}
+
+test "every half and fp8 encoding including both signs is classified exactly" {
+    let halves: Vec<u8> = []
+    for i in 0..65536u64 { halves.push_u16_le(i.to_u16()) }
+    let f = scan_float_buffer(.F16, halves.view_of())
+    assert f.nan_count == 2046 && f.inf_count == 2 && f.any_nonzero
+    let bf = scan_float_buffer(.BF16, halves.view_of())
+    assert bf.nan_count == 254 && bf.inf_count == 2 && bf.any_nonzero
+
+    let bytes: Vec<u8> = []
+    for i in 0..256u64 { bytes.push(i.to_u8()) }
+    let e4 = scan_float_buffer(.F8E4M3, bytes.view_of())
+    let e5 = scan_float_buffer(.F8E5M2, bytes.view_of())
+    assert e4.nan_count == 2 && e4.inf_count == 0
+    assert e5.nan_count == 6 && e5.inf_count == 2
+}
+
+test "packed scan handles unaligned vectors, signed zero, block edges and scalar tails" {
+    let bytes: Vec<u8> = [1u8]
+    for _ in 0..513 { bytes.push_u64_le(0x8000_0000_0000_0000u64) }
+    assert !scan_float_buffer(.F64, bytes.view_of()[1..]).any_nonzero
+    bytes.push_u64_le(0xFFF0_0000_0000_0000u64)
+    bytes.push_u64_le(0x7FF0_0000_0000_0001u64)
+    for _ in 0..14 { bytes.push_u64_le(0x7FEF_FFFF_FFFF_FFFFu64) }
+    bytes.push_u64_le(0xFFFF_FFFF_FFFF_FFFFu64)
+    let f64_stats = scan_float_buffer(.F64, bytes.view_of()[1..])
+    assert f64_stats.inf_count == 1 && f64_stats.nan_count == 2
+    let floats: Vec<u8> = []
+    for _ in 0..32 { floats.push_u32_le(0x7F80_0000u32) }
+    floats.push_u32_le(0xFFC0_0000u32)
+    let f32_stats = scan_float_buffer(.F32, floats.view_of())
+    assert f32_stats.inf_count == 32 && f32_stats.nan_count == 1
+    let tail: [u8] = [0x80u8, 0x7Cu8, 0x7Fu8, 0xFFu8, 0xFCu8]
+    let fp8 = scan_float_buffer(.F8E5M2, tail)
+    assert fp8.inf_count == 2 && fp8.nan_count == 2
+}
+
+test "audit merges adjacent ranges, skips gaps and preserves original tensor order" {
+    let hdr = "{\"late\":{\"data_offsets\":[262147,262151],\"shape\":[],\"dtype\":\"F32\"},\"early\":{\"dtype\":\"BF16\",\"shape\":[131073],\"data_offsets\":[0,262146]},\"int\":{\"dtype\":\"U8\",\"shape\":[1],\"data_offsets\":[262146,262147]},\"zero\":{\"dtype\":\"F16\",\"shape\":[1],\"data_offsets\":[262151,262153]}}"
+    let bytes: Vec<u8> = []
+    bytes.push_u64_le(hdr.len())
+    bytes.push_str(hdr)
+    bytes.resize_u8(bytes.len() + 262144, 0u8)
+    bytes.push_u16_le(0x7FC0u16)
+    bytes.push(0xFFu8)
+    bytes.push_u32_le(0xFF80_0000u32)
+    bytes.push_u16_le(0x8000u16)
+    provide { std.sys.MemFs, std.tasks.PoolTasks } {
+        std.sys.Fs.write("/mix.safetensors", bytes)?
+        let r = audit_path("/mix.safetensors", false)?
+        assert r.bytes_scanned == 262152 && r.skipped_tensors == 1
+        assert r.io_errors == 0 && r.zero_tensors == 1
+        assert r.findings.len() == 3
+        assert r.findings[0].name == "late" && r.findings[0].inf_count == 1
+        assert r.findings[1].name == "early" && r.findings[1].nan_count == 1
+        assert r.findings[2].name == "zero" && r.findings[2].all_zero
+    }
+}
+
+test "audit never reports clean for an invalid layout or zero supported weights" {
+    let overlap = "{\"a\":{\"dtype\":\"F16\",\"shape\":[2],\"data_offsets\":[0,4]},\"b\":{\"dtype\":\"F16\",\"shape\":[2],\"data_offsets\":[0,4]}}"
+    let integers = "{\"a\":{\"dtype\":\"U32\",\"shape\":[1],\"data_offsets\":[0,4]}}"
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.tasks.PoolTasks } {
+        std.sys.Fs.write("/bad", make_safetensors_bytes(overlap, 4))?
+        std.sys.Fs.write("/int", make_safetensors_bytes(integers, 4))?
+        assert run_audit_cli(["audit", "/bad"]) == 2u8
+        assert run_audit_cli(["audit", "/int", "--json"]) == 2u8
+        assert std.sys.Stdio.Capture.stdout_text()?.contains("\"clean\": false")
+    }
+}
+
+test "streaming parser validates the entire header and checked layout arithmetic" {
+    let invalid: [str] = [
+        "{}{}",
+        "{\"x\":{\"dtype\":\"F32\",\"shape\":[1],\"data_offsets\":[0,4,8]}}",
+        "{\"x\":{\"dtype\":\"F32\",\"shape\":[1],\"shape\":[1],\"data_offsets\":[0,4]}}",
+        "{\"x\":{\"dtype\":\"F32\",\"shape\":[18446744073709551615,2],\"data_offsets\":[0,4]}}",
+        "{\"x\":{\"dtype\":\"F32\",\"shape\":[4611686018427387904],\"data_offsets\":[0,0]}}",
+    ]
+    for i in 0..invalid.len() {
+        assert (try parse_safetensors_header("bad", 512, invalid[i])).ok() is .None
+    }
+    let hdr = "{\"w\":{\"extra\":[1,{}],\"sh\\u0061pe\":[],\"dtype\":\"F32\",\"data_offsets\":[0,4]}}   "
+    let m = parse_safetensors_header("ok", hdr.len() + 12, hdr)?
+    assert m.total_params == 1 && m.issues.is_empty()
+}
+
+test "gguf string arrays skip contents but reject truncated strings" {
+    let b = std.bytes.Bytes.new()
+    b.push_str("GGUF")
+    push_u32_le(mut b, 3u32)
+    push_u64_le(mut b, 0)
+    push_u64_le(mut b, 1)
+    push_gguf_str(mut b, "tokenizer.ggml.tokens")
+    push_u32_le(mut b, 9u32)
+    push_u32_le(mut b, 8u32)
+    push_u64_le(mut b, 2)
+    push_gguf_str(mut b, "one")
+    push_gguf_str(mut b, "two")
+    let m = parse_gguf_bytes("ok", 128, b.view_of())?
+    assert m.metadata.lookup("tokenizer.ggml.tokens") == .Some("[2 items]")
+    assert (try parse_gguf_bytes("bad", 128, b.view_range(0, b.len() - 1))).ok() is .None
+}
+
+test "unindexed payload bytes fail verification and produce a JSON audit error" {
+    let hdr = "{\"w\":{\"dtype\":\"F16\",\"shape\":[],\"data_offsets\":[2,4]}}"
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.tasks.PoolTasks } {
+        std.sys.Fs.write("/gap", make_safetensors_bytes(hdr, 4))?
+        let m = inspect_any_file("/gap")?
+        assert m.issues.len() == 1 && m.issues[0].contains("coverage")
+        assert run_audit_cli(["audit", "/gap", "--json"]) == 2u8
+        assert std.sys.Stdio.Capture.stdout_text()?.contains("\"clean\":false")
+    }
+}
+
+test "demo uses a valid header and identifies its injected weight anomalies" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.tasks.PoolTasks } {
+        assert run_demo() == 0u8
+        let text = std.sys.Stdio.Capture.stdout_text()?
+        assert text.contains("OK   /demo.safetensors")
+        assert text.contains("mlp.weight (nan=1, inf=1, all_zero=false)")
+        assert text.contains("norm.weight (nan=0, inf=0, all_zero=true)")
+    }
 }

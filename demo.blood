@@ -1,0 +1,34 @@
+/// A valid Safetensors file with unhealthy weights, built entirely in MemFs.
+namespace mri
+
+pub fn run_demo() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.tasks.Tasks } {
+    try {
+        let header = "{\"attention.weight\":{\"dtype\":\"F16\",\"shape\":[2],\"data_offsets\":[0,4]},\"mlp.weight\":{\"dtype\":\"F16\",\"shape\":[2],\"data_offsets\":[4,8]},\"norm.weight\":{\"dtype\":\"F16\",\"shape\":[2],\"data_offsets\":[8,12]}}"
+        let data: Vec<u8> = []
+        data.push_u64_le(header.len())
+        data.push_str(header)
+        data.push_u16_le(0x3C00u16)
+        data.push_u16_le(0xBC00u16)
+        data.push_u16_le(0x7E00u16)
+        data.push_u16_le(0xFC00u16)
+        data.push_u16_le(0u16)
+        data.push_u16_le(0x8000u16)
+        let path = "/demo.safetensors"
+        std.sys.Fs.write(path, data)?
+        std.sys.Stdio.write_out("Demo • 3 tensors in memory, no model download\n\n$ mri verify $path\n")?
+        if run_cli(["verify", path.clone()]) != 0u8 { return 1u8 }
+        std.sys.Stdio.write_out("\n$ mri audit $path\n")?
+        let report = audit_path(path, false)?
+        std.sys.Stdio.write_out(format_audit_text(report))?
+        if report.total_nans != 1 || report.total_infs != 1 || report.zero_tensors != 1 || report.io_errors != 0 {
+            return 1u8
+        }
+        std.sys.Stdio.write_out("\nThe header is valid. The weights contain a NaN, an infinity and an all-zero tensor.\n")?
+        0u8
+    } catch {
+        _ => {
+            std.sys.Stdio.eprintln("mri: demo failed")
+            1u8
+        },
+    }
+}

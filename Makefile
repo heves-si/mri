@@ -1,7 +1,7 @@
 PREFIX ?= /usr/local
 BIN    := mri
 
-.PHONY: all check lint test build install clean
+.PHONY: all check lint test build install clean bench
 
 all: check lint test build
 
@@ -16,6 +16,9 @@ test:
 
 build:
 	blood build --release --lto=thin -o ./$(BIN)
+
+bench: build
+	./bench/benchmark.sh "$(SAFETENSORS_SRC)" "$(LLAMA_CPP_SRC)"
 
 install: build
 	install -d $(PREFIX)/bin

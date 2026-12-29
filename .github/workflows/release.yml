@@ -32,7 +32,7 @@ jobs:
 
       - name: Install Blood toolchain
         run: |
-          curl -fsSL https://blood-lang.org/install.sh | sh
+          curl -fsSL https://blood-lang.org/install.sh | sh -s -- --version "$(cat .blood-version)"
           echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
 
       - name: Check, lint & test

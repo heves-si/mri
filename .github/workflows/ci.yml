@@ -14,7 +14,7 @@ jobs:
 
       - name: Install Blood toolchain
         run: |
-          curl -fsSL https://blood-lang.org/install.sh | sh
+          curl -fsSL https://blood-lang.org/install.sh | sh -s -- --version "$(cat .blood-version)"
           echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
 
       - name: Show Blood version
@@ -35,3 +35,32 @@ jobs:
           ls -lh ./mri
           ./mri --version
           ./mri --help
+          ./mri demo
+
+      - name: Get Hugging Face format cases
+        uses: actions/checkout@v4
+        with:
+          repository: safetensors/safetensors
+          ref: a406ca3e7a90598be0cd05a50069cb9bf5ef6ba6
+          sparse-checkout: safetensors/src
+          path: upstream/safetensors
+          persist-credentials: false
+
+      - name: Get llama.cpp reader and writer tests
+        uses: actions/checkout@v4
+        with:
+          repository: ggml-org/llama.cpp
+          ref: 2bbde6cd123cb9e344cb7fe4f58746c7f28a204d
+          sparse-checkout: gguf-py
+          path: upstream/llama
+          persist-credentials: false
+
+      - name: Compare MRI with the upstream readers
+        run: |
+          python3 -m venv "$RUNNER_TEMP/readers"
+          source "$RUNNER_TEMP/readers/bin/activate"
+          python -m pip install pytest safetensors==0.8.0 ./upstream/llama/gguf-py
+          python -m pytest -q -c /dev/null --basetemp="$RUNNER_TEMP/gguf-data" \
+            upstream/llama/gguf-py/tests/test_gguf_reader_validation.py \
+            upstream/llama/gguf-py/tests/test_gguf_writer.py
+          python bench/compare.py upstream/safetensors/safetensors/src/tensor.rs "$RUNNER_TEMP/gguf-data"

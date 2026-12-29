@@ -41,9 +41,11 @@ pub struct ModelSummary {
 pub fn safetensors_dtype_bits(dtype: str) -> u64 {
     if dtype == "BF16" || dtype == "F16" || dtype == "I16" || dtype == "U16" { return 16 }
     if dtype == "F32" || dtype == "I32" || dtype == "U32" { return 32 }
-    if dtype == "F64" || dtype == "I64" || dtype == "U64" { return 64 }
+    if dtype == "C64" || dtype == "F64" || dtype == "I64" || dtype == "U64" { return 64 }
     if dtype == "F8_E4M3" || dtype == "F8_E5M2" || dtype == "I8" || dtype == "U8" || dtype == "BOOL" { return 8 }
-    if dtype == "F4" || dtype == "U4" { return 4 }
+    if dtype == "F8_E8M0" || dtype == "F8_E4M3FNUZ" || dtype == "F8_E5M2FNUZ" { return 8 }
+    if dtype == "F6_E2M3" || dtype == "F6_E3M2" { return 6 }
+    if dtype == "F4" { return 4 }
     0
 }
 
@@ -95,7 +97,7 @@ priv struct SpanIdx {
 }
 
 /// Checks tensor byte spans for overlapping data regions.
-/// Fast path: O(N) single pass with ZERO allocations when spans are already monotonically ordered (99.9% of checkpoints).
+/// Fast path: O(N) single pass with ZERO allocations when spans are already monotonically ordered.
 /// Fallback: sorts compact 24-byte `Copy` index tuples (zero string clones).
 pub fn check_overlapping_spans(tensors: [TensorInfo], mut issues: Vec<str>) {
     let n = tensors.len()
@@ -164,8 +166,8 @@ pub fn parse_safetensors_header(
     file_bytes: u64,
     header_json: [u8],
 ) -> ModelSummary fails { ParseErr } {
-    let docs = std.json.Cursor.new(header_json)
-    let root = (docs.next_doc() catch { _ => fail .MalformedJson }) ?? fail .MalformedJson
+    let reader = std.json.Pull.new(header_json)
+    reader.enter_object() catch { _ => fail .MalformedJson }
 
     let metadata: Map<str, str> = Map.new()
     let dtype_counts: Map<str, u64> = Map.new()
@@ -174,30 +176,36 @@ pub fn parse_safetensors_header(
     let slot_cnt: [u64; 15] = [0; 15]
     let slot_byt: [u64; 15] = [0; 15]
 
-    let tensors: Vec<TensorInfo> = Vec.with_capacity(256)
+    // Reserve for typical headers, but cap the initial allocation for metadata-heavy files.
+    let estimate = header_json.len() / 96
+    let tensors: Vec<TensorInfo> = Vec.with_capacity(if estimate > 32768 { 32768 } else { estimate })
     let issues: Vec<str> = []
     let total_params: u64 = 0
+    let indexed_bytes: u64 = 0
     let lora_a_count: u64 = 0
     let lora_rank: u64 = 0
 
     let data_offset_base: u64 = 8 + header_json.len()
     let payload_bytes: u64 = if file_bytes >= data_offset_base { file_bytes - data_offset_base } else { 0 }
 
-    while (root.next_field() catch { _ => fail .MalformedJson }) is .Some(entry) {
-        let key = std.json.key_str(entry.key_raw) catch { _ => fail .MalformedJson }
-        let val = entry.value
+    let names: Map<str, bool> = Map.new()
+    while (reader.next_field_key() catch { _ => fail .MalformedJson }) is .Some(raw) {
+        let key = std.json.key_str(raw) catch { _ => fail .MalformedJson }
+        reader.enter_object() catch { _ => fail .InvalidTensor }
+        if names.contains(key) { fail .DuplicateKey }
+        names.insert(key.clone(), true)
         if key == "__metadata__" {
-            while (val.next_field() catch { std.json.Bad { .. } => .None }) is .Some(mf) {
-                if (try std.json.key_str(mf.key_raw)).ok() is .Some(mk) {
-                    if (try mf.value.as_str()).ok() is .Some(mv) {
-                        metadata.insert(mk, mv)
-                    }
-                }
+            while (reader.next_field_key() catch { _ => fail .MalformedJson }) is .Some(mf) {
+                let mk = std.json.key_str(mf) catch { _ => fail .MalformedJson }
+                let mv = reader.read_str() catch { _ => fail .MalformedJson }
+                if metadata.contains(mk) { fail .DuplicateKey }
+                metadata.insert(mk, mv)
             }
             continue
         }
+        if tensors.len() >= 1_000_000 { fail .HeaderTooLarge }
 
-        // Single-pass scan over the tensor's 3 fields (dtype, shape, data_offsets) — no 3x re-scanning!
+        // Pull consumes each value once. Match keys in place, including escaped JSON keys.
         let dtype = ""
         let shape: Vec<u64> = []
         let elems: u64 = 1
@@ -205,31 +213,38 @@ pub fn parse_safetensors_header(
         let b_start: u64 = 0
         let b_end: u64 = 0
         let has_offs = false
-
-        while (val.next_field() catch { _ => fail .InvalidTensor }) is .Some(tf) {
-            let fk = std.json.key_str(tf.key_raw) catch { _ => fail .InvalidTensor }
-            let fv = tf.value
-            if fk == "dtype" {
-                dtype = fv.as_str() catch { _ => fail .InvalidTensor }
-            } else if fk == "shape" {
+        while (reader.next_field_key() catch { _ => fail .InvalidTensor }) is .Some(fk) {
+            if std.json.key_eq(fk, "dtype") {
+                if !dtype.is_empty() { fail .InvalidTensor }
+                dtype = reader.read_str() catch { _ => fail .InvalidTensor }
+                if dtype.is_empty() { fail .InvalidTensor }
+            } else if std.json.key_eq(fk, "shape") {
+                if has_shape { fail .InvalidTensor }
                 has_shape = true
-                while (fv.next_elem() catch { _ => fail .InvalidTensor }) is .Some(dim_cur) {
-                    let d = dim_cur.as_u64() catch { _ => fail .InvalidTensor }
+                reader.enter_array() catch { _ => fail .InvalidTensor }
+                while (reader.next_elem_kind() catch { _ => fail .InvalidTensor }) is .Some(_) {
+                    let d = reader.read_u64() catch { _ => fail .InvalidTensor }
                     shape.push(d)
-                    elems = elems.wrapping_mul(d)
+                    elems = elems.checked_mul(d) catch { _ => fail .InvalidTensor }
                 }
-            } else if fk == "data_offsets" {
+            } else if std.json.key_eq(fk, "data_offsets") {
+                if has_offs { fail .InvalidTensor }
                 has_offs = true
-                b_start = ((fv.next_elem() catch { _ => fail .InvalidTensor }) ?? fail .InvalidTensor).as_u64() catch { _ => fail .InvalidTensor }
-                b_end = ((fv.next_elem() catch { _ => fail .InvalidTensor }) ?? fail .InvalidTensor).as_u64() catch { _ => fail .InvalidTensor }
+                reader.enter_array() catch { _ => fail .InvalidTensor }
+                let _ = (reader.next_elem_kind() catch { _ => fail .InvalidTensor }) ?? fail .InvalidTensor
+                b_start = reader.read_u64() catch { _ => fail .InvalidTensor }
+                let _ = (reader.next_elem_kind() catch { _ => fail .InvalidTensor }) ?? fail .InvalidTensor
+                b_end = reader.read_u64() catch { _ => fail .InvalidTensor }
+                if (reader.next_elem_kind() catch { _ => fail .InvalidTensor }) is .Some(_) {
+                    fail .InvalidTensor
+                }
+            } else {
+                reader.skip_value() catch { _ => fail .InvalidTensor }
             }
         }
 
         if dtype.is_empty() || !has_shape || !has_offs {
             fail .InvalidTensor
-        }
-        if shape.is_empty() {
-            elems = 1
         }
 
         if b_end < b_start {
@@ -239,15 +254,20 @@ pub fn parse_safetensors_header(
             issues.push("tensor `$key` exceeds file payload ($b_end > $payload_bytes)")
         }
         let blen = if b_end >= b_start { b_end - b_start } else { 0 }
+        indexed_bytes = indexed_bytes.checked_add(blen) catch { _ => fail .InvalidTensor }
         let bits = safetensors_dtype_bits(dtype)
-        if bits > 0 {
-            let expected = (elems * bits + 7) / 8
+        if bits == 0 {
+            issues.push("unsupported dtype `$dtype` on `$key`")
+        } else {
+            let nbits = elems.checked_mul(bits) catch { _ => fail .InvalidTensor }
+            if nbits % 8 != 0 { fail .InvalidTensor }
+            let expected = nbits / 8
             if expected != blen {
                 issues.push("byte length mismatch on `$key`: expected $expected B, header says $blen B")
             }
         }
 
-        total_params += elems
+        total_params = total_params.checked_add(elems) catch { _ => fail .InvalidTensor }
         if key.contains("lora_a") || key.contains("lora_A") {
             lora_a_count += 1
             if lora_rank == 0 && shape.len() == 2 {
@@ -258,12 +278,12 @@ pub fn parse_safetensors_header(
         let sl = dtype_slot(dtype)
         if sl < 15 {
             slot_cnt[sl] += 1
-            slot_byt[sl] += blen
+            slot_byt[sl] = slot_byt[sl].checked_add(blen) catch { _ => fail .InvalidTensor }
         } else {
             let prev_c = dtype_counts.lookup(dtype) ?? 0
             dtype_counts.insert(dtype.clone(), prev_c + 1)
             let prev_b = dtype_bytes.lookup(dtype) ?? 0
-            dtype_bytes.insert(dtype.clone(), prev_b + blen)
+            dtype_bytes.insert(dtype.clone(), prev_b.checked_add(blen) catch { _ => fail .InvalidTensor })
         }
 
         tensors.push(TensorInfo {
@@ -277,6 +297,8 @@ pub fn parse_safetensors_header(
         })
     }
 
+    if !reader.at_end() { fail .MalformedJson }
+
     for s in 0..15u64 {
         if slot_cnt[s] > 0 {
             let nm = slot_name(s)
@@ -286,6 +308,12 @@ pub fn parse_safetensors_header(
     }
 
     check_overlapping_spans(tensors.view_of(), mut issues)
+
+    // With non-overlapping in-bounds ranges, equal total size proves full
+    // coverage even when the file lists tensors in arbitrary order.
+    if issues.is_empty() && indexed_bytes != payload_bytes {
+        issues.push("incomplete payload coverage: tensors index $indexed_bytes of $payload_bytes bytes")
+    }
 
     let fmt_meta = metadata.lookup("format") ?? "pt"
     let arch_label = if lora_a_count > 0 && lora_rank > 0 {
@@ -322,22 +350,14 @@ pub fn parse_safetensors_header(
     }
 }
 
-pub fn inspect_safetensors_file(path: str) -> ModelSummary needs { std.sys.Fs } fails { std.sys.IoError, ParseErr } {
-    let fd = std.sys.Fs.open(path, .Read)?
-    defer std.sys.Fs.close_quiet(move fd)
-    let st = std.sys.Fs.stat_fd(fd)?
-    if st.len < 8 {
-        fail .TooShort
-    }
-    let len_bytes = std.sys.Fs.read_exact_at(fd, 0, 8)?
-    let header_len = read_u64_le(len_bytes.view_of(), 0)?
-    // Guard against bogus header lengths (> 128 MiB) or truncated shards
-    if header_len == 0 || header_len > 134_217_728 {
+pub fn read_safetensors_header(path: str, fd: std.os.Fd, size: u64, header_len: u64) -> ModelSummary needs { std.sys.Fs } fails { std.sys.IoError, ParseErr } {
+    // Guard against bogus header lengths (> 100 MB) or truncated shards
+    if header_len == 0 || header_len > 100_000_000 {
         fail .HeaderTooLarge
     }
-    if 8 + header_len > st.len {
+    if 8 + header_len > size {
         fail .BoundsExceeded
     }
     let header_raw = std.sys.Fs.read_exact_at(fd, 8, header_len)?
-    parse_safetensors_header(path, st.len, header_raw.view_of())?
+    parse_safetensors_header(path, size, header_raw.view_of())?
 }

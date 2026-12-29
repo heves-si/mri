@@ -12,13 +12,11 @@ pub struct ScanRow {
     pub bpw: str
     pub tensors: u64
     pub ok: bool
+    pub issues: Vec<str>
 }
 
-priv fn collect_weight_paths(dir: str, depth: u64, mut out: Vec<str>) needs { std.sys.Fs } {
-    if depth > 12 {
-        return
-    }
-    let entries = std.sys.Fs.list(dir) catch { std.sys.IoError { .. } => return }
+priv fn collect_weight_paths(dir: str, mut out: Vec<str>, mut pending: Vec<str>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let entries = std.sys.Fs.list(dir)?
     for i in 0..entries.len() {
         let e = entries[i]
         let name = e.name
@@ -27,17 +25,20 @@ priv fn collect_weight_paths(dir: str, depth: u64, mut out: Vec<str>) needs { st
         }
         let full = "$dir/$name"
         if e.kind == .Dir {
-            collect_weight_paths(full, depth + 1, mut out)
+            pending.push(full)
         } else if str_ends_with(name, ".safetensors") || str_ends_with(name, ".gguf") {
             out.push(full)
         }
     }
 }
 
-pub fn scan_directory(root: str) -> Vec<ScanRow> needs { std.sys.Fs, std.tasks.Tasks } {
+pub fn scan_directory(root: str) -> Vec<ScanRow> needs { std.sys.Fs, std.tasks.Tasks } fails { std.sys.IoError } {
     let clean_root = trim_trailing_slash(root)
     let paths: Vec<str> = []
-    collect_weight_paths(clean_root, 0, mut paths)
+    let pending: Vec<str> = [clean_root]
+    while (try pending.pop()).ok() is .Some(dir) {
+        collect_weight_paths(dir, mut paths, mut pending)?
+    }
     paths.sort()
 
     std.tasks.par_map_dynamic(paths, 1) { p =>
@@ -50,27 +51,29 @@ pub fn scan_directory(root: str) -> Vec<ScanRow> needs { std.sys.Fs, std.tasks.T
                 architecture: m.architecture,
                 file_bytes: m.file_bytes,
                 params: eff,
-                bpw: fmt_bpw(m.payload_bytes, eff),
+                bpw: fmt_bpw(weight_bytes(m), eff),
                 tensors: m.tensors.len(),
                 ok: m.issues.is_empty(),
+                issues: move m.issues,
             }
         } catch {
-            std.sys.IoError { .. } | ParseErr.TooShort | ParseErr.BadMagic | ParseErr.UnsupportedVersion | ParseErr.HeaderTooLarge | ParseErr.MalformedJson | ParseErr.InvalidTensor | ParseErr.BoundsExceeded | ParseErr.UnsupportedValueType | ParseErr.NoWeightsFound => ScanRow {
-                path: p.clone(),
-                format: "error",
-                architecture: "unreadable",
-                file_bytes: 0,
-                params: 0,
-                bpw: "0.00 bpw",
-                tensors: 0,
-                ok: false,
-            },
+            std.sys.IoError { kind, .. } => failed_row(p, io_message(kind)),
+            reason => failed_row(p, parse_message(reason)),
         }
+    }
+}
+
+priv fn failed_row(path: str, message: str) -> ScanRow {
+    ScanRow {
+        path: path.clone(), format: "error", architecture: "unreadable",
+        file_bytes: 0, params: 0, bpw: "0.00 bpw", tensors: 0,
+        ok: false, issues: [message.clone()],
     }
 }
 
 pub fn format_scan_text(root: str, rows: [ScanRow]) -> str {
     let out = std.bytes.Bytes.new()
+    if rows.is_empty() { return "No .gguf or .safetensors files found under $root.\n" }
     let total_bytes: u64 = 0
     let ok_count: u64 = 0
     for i in 0..rows.len() {
@@ -82,6 +85,7 @@ pub fn format_scan_text(root: str, rows: [ScanRow]) -> str {
         let r = rows[i]
         let st = if r.ok { "OK  " } else { "FAIL" }
         out.push_str("  $st ${pad_right(fmt_bytes(r.file_bytes), 11)} ${pad_right(fmt_params(r.params), 8)} ${pad_right(r.bpw, 10)} ${pad_right(r.architecture, 22)} ${r.path}\n")
+        for j in 0..r.issues.len() { out.push_str("       ! ${r.issues[j]}\n") }
     }
     out.to_str() ?? ""
 }
@@ -93,7 +97,7 @@ pub fn format_scan_json(rows: [ScanRow]) -> str {
         let r = rows[i]
         let comma = if i + 1 < rows.len() { "," } else { "" }
         let oks = if r.ok { "true" } else { "false" }
-        out.push_str("  {\"path\": \"${json_escape(r.path)}\", \"format\": \"${json_escape(r.format)}\", \"architecture\": \"${json_escape(r.architecture)}\", \"file_bytes\": ${r.file_bytes}, \"params\": ${r.params}, \"bpw\": \"${r.bpw}\", \"tensors\": ${r.tensors}, \"ok\": $oks}$comma\n")
+        out.push_str("  {\"path\": \"${json_escape(r.path)}\", \"format\": \"${json_escape(r.format)}\", \"architecture\": \"${json_escape(r.architecture)}\", \"file_bytes\": ${r.file_bytes}, \"params\": ${r.params}, \"bpw\": \"${r.bpw}\", \"tensors\": ${r.tensors}, \"ok\": $oks, \"issues\": ${std.json.encode(r.issues)}}$comma\n")
     }
     out.push_str("]\n")
     out.to_str() ?? "[]"

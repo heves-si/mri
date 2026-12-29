@@ -1,30 +1,20 @@
-# Contributing to `mri`
+# Contributing to MRI
 
-Contributions, bug reports, and test fixtures for new GGUF/Safetensors architectures are very welcome.
+Start with a checkpoint that works differently in MRI and an upstream reader. Include the MRI version, operating system, command, expected result and actual result. Link to a public model revision or upstream test when possible. Keep private checkpoints, paths and credentials out of reports.
 
-## Development Setup
-
-Install [Blood](https://blood-lang.org) (pinned in [`.blood-version`](.blood-version)):
+## Build and test
 
 ```sh
-curl -fsSL https://blood-lang.org/install.sh | sh
+curl -fsSL https://blood-lang.org/install.sh | sh -s -- --version "$(cat .blood-version)"
 export PATH="$HOME/.blood/bin:$PATH"
+make all
+./mri demo
 ```
 
-## Verification Gates
+`make all` runs the type checker, linter, native tests and release build with ThinLTO. Keep the linter at zero findings.
 
-Every pull request must pass all four gates with zero errors and zero lint findings:
+CI also compares MRI with Hugging Face Safetensors and llama.cpp. See [upstream checks](bench/README.md) to reproduce them or check your own files. For performance changes, include the exact command, tool versions, hardware and raw timings. Identify whether the command reads headers or weight data.
 
-```sh
-blood check .
-blood lint .
-blood test --engine native .
-blood build --release -o ./mri
-```
-
-## Guidelines
-
-- **Zero `unsafe`, zero C/FFI.** Keep `mri` 100% pure, memory-safe Blood.
-- **Never read weight payloads into memory.** All file inspection must use bounded header reads via `std.sys.Fs.read_exact_at`.
-- **Deterministic tests under `MemFs`.** Unit and CLI tests must run without touching the host filesystem by providing `std.sys.MemFs` and `std.sys.Stdio.Capture`.
-- **Fuzz safety.** Any new binary parser branch should remain total under arbitrary byte input (verified by the `std.Tape` property test in `tests.blood`).
+- Keep the production CLI in safe Blood without external runtime dependencies.
+- Bound reads of untrusted headers. Only the audit should stream weight data.
+- Use the existing MemFs and Stdio capture tests for CLI behavior. For format compatibility, prefer cases from the upstream projects.

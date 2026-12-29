@@ -36,44 +36,29 @@ TMP_DIR="$(mktemp -d)"
 trap 'rm -rf "$TMP_DIR"' EXIT
 
 echo "Downloading ${ASSET} from ${REPO}..."
-if curl -fsSL "${BASE_URL}/${ASSET}" -o "${TMP_DIR}/${ASSET}"; then
-  if curl -fsSL "${BASE_URL}/SHA256SUMS.txt" -o "${TMP_DIR}/SHA256SUMS.txt" 2>/dev/null; then
-    EXPECTED="$(grep " ${ASSET}\$" "${TMP_DIR}/SHA256SUMS.txt" | awk '{print $1}' || true)"
-    if [ -n "$EXPECTED" ]; then
-      if command -v shasum >/dev/null 2>&1; then
-        ACTUAL="$(shasum -a 256 "${TMP_DIR}/${ASSET}" | awk '{print $1}')"
-      elif command -v sha256sum >/dev/null 2>&1; then
-        ACTUAL="$(sha256sum "${TMP_DIR}/${ASSET}" | awk '{print $1}')"
-      else
-        ACTUAL="$EXPECTED"
-      fi
-      if [ "$ACTUAL" != "$EXPECTED" ]; then
-        echo "SHA-256 checksum mismatch for ${ASSET}!" >&2
-        exit 1
-      fi
-      echo "Verified SHA-256: ${ACTUAL}"
-    fi
-  fi
-
-  tar -xzf "${TMP_DIR}/${ASSET}" -C "${TMP_DIR}"
-  mkdir -p "${INSTALL_DIR}"
-  install -m 755 "${TMP_DIR}/mri" "${INSTALL_DIR}/mri"
-  echo ""
-  echo "Installed mri -> ${INSTALL_DIR}/mri"
-  "${INSTALL_DIR}/mri" --version
-  case ":$PATH:" in
-    *":${INSTALL_DIR}:"*) ;;
-    *) echo "Add to PATH: export PATH=\"${INSTALL_DIR}:\$PATH\"" ;;
-  esac
+curl -fsSL "${BASE_URL}/${ASSET}" -o "${TMP_DIR}/${ASSET}"
+curl -fsSL "${BASE_URL}/SHA256SUMS.txt" -o "${TMP_DIR}/SHA256SUMS.txt"
+EXPECTED="$(awk -v asset="$ASSET" '$2 == asset {print $1}' "$TMP_DIR/SHA256SUMS.txt")"
+if command -v shasum >/dev/null 2>&1; then
+  ACTUAL="$(shasum -a 256 "$TMP_DIR/$ASSET")"
+elif command -v sha256sum >/dev/null 2>&1; then
+  ACTUAL="$(sha256sum "$TMP_DIR/$ASSET")"
 else
-  echo "Prebuilt binary for ${TARGET} not yet uploaded; falling back to building from source..." >&2
-  if ! command -v blood >/dev/null 2>&1; then
-    echo "Install Blood first: curl -fsSL https://blood-lang.org/install.sh | sh" >&2
-    exit 1
-  fi
-  git clone --depth 1 "https://github.com/${REPO}.git" "${TMP_DIR}/src"
-  (cd "${TMP_DIR}/src" && blood build --release --lto=thin -o "${TMP_DIR}/mri")
-  mkdir -p "${INSTALL_DIR}"
-  install -m 755 "${TMP_DIR}/mri" "${INSTALL_DIR}/mri"
-  echo "Built & installed mri -> ${INSTALL_DIR}/mri"
+  echo "Install shasum or sha256sum to verify the download." >&2
+  exit 1
 fi
+if [ -z "$EXPECTED" ] || [ "${ACTUAL%% *}" != "$EXPECTED" ]; then
+  echo "Missing or incorrect SHA-256 for $ASSET. Installation stopped." >&2
+  exit 1
+fi
+echo "Verified SHA-256: $EXPECTED"
+
+tar -xzf "$TMP_DIR/$ASSET" -C "$TMP_DIR" mri
+mkdir -p "$INSTALL_DIR"
+install -m 755 "$TMP_DIR/mri" "$INSTALL_DIR/mri"
+echo "Installed mri -> $INSTALL_DIR/mri"
+"$INSTALL_DIR/mri" --version
+case ":$PATH:" in
+  *":${INSTALL_DIR}:"*) ;;
+  *) echo "Add to PATH: export PATH=\"${INSTALL_DIR}:\$PATH\"" ;;
+esac

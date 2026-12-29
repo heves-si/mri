@@ -9,6 +9,10 @@ pub enum ParseErr {
     HeaderTooLarge
     MalformedJson
     InvalidTensor
+    DuplicateKey
+    InvalidAlignment
+    InvalidIndex
+    ShardMismatch
     BoundsExceeded
     UnsupportedValueType
     NoWeightsFound
@@ -107,24 +111,8 @@ pub fn pad_right(s: str, width: u64) -> str {
 }
 
 pub fn json_escape(s: str) -> str {
-    let out = std.bytes.Bytes.with_capacity(s.len() + 8)
-    for idx in 0..s.len() {
-        let ch = s.byte(idx)
-        if ch == '"' {
-            out.push_str("\\\"")
-        } else if ch == '\\' {
-            out.push_str("\\\\")
-        } else if ch == '\n' {
-            out.push_str("\\n")
-        } else if ch == '\r' {
-            out.push_str("\\r")
-        } else if ch == '\t' {
-            out.push_str("\\t")
-        } else if ch >= 0x20u8 {
-            out.push_byte(ch)
-        }
-    }
-    out.to_str() ?? ""
+    let encoded = std.json.encode(s)
+    encoded[1..encoded.len() - 1].clone()
 }
 
 pub fn trim_trailing_slash(p: str) -> str {
