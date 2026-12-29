@@ -1,0 +1,25 @@
+PREFIX ?= /usr/local
+BIN    := mri
+
+.PHONY: all check lint test build install clean
+
+all: check lint test build
+
+check:
+	blood check .
+
+lint:
+	blood lint .
+
+test:
+	blood test --engine native .
+
+build:
+	blood build --release --lto=thin -o ./$(BIN)
+
+install: build
+	install -d $(PREFIX)/bin
+	install -m 755 ./$(BIN) $(PREFIX)/bin/$(BIN)
+
+clean:
+	rm -f ./$(BIN)

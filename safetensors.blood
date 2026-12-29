@@ -1,0 +1,343 @@
+/// Zero-load header-only Safetensors parser, O(N) overlap/bounds verifier, and summary extractor.
+/// Single-pass per-tensor JSON field scanning, fixed stack dtype counters, and O(N) sorted-span fast path.
+namespace mri
+
+pub struct TensorInfo {
+    pub name: str
+    pub dtype: str
+    pub shape: Vec<u64>
+    pub num_params: u64
+    pub byte_start: u64
+    pub byte_end: u64
+    pub byte_len: u64
+}
+
+pub struct ModelSummary {
+    pub format: str
+    pub path: str
+    pub shard_count: u64
+    pub file_bytes: u64
+    pub header_bytes: u64
+    pub payload_bytes: u64
+    pub architecture: str
+    pub model_name: str
+    pub num_layers: u64
+    pub hidden_size: u64
+    pub num_heads: u64
+    pub num_kv_heads: u64
+    pub head_dim: u64
+    pub context_length: u64
+    pub quant_bits: u64
+    pub total_params: u64
+    pub lora_modules: u64
+    pub lora_rank: u64
+    pub metadata: Map<str, str>
+    pub dtype_counts: Map<str, u64>
+    pub dtype_bytes: Map<str, u64>
+    pub tensors: Vec<TensorInfo>
+    pub issues: Vec<str>
+}
+
+pub fn safetensors_dtype_bits(dtype: str) -> u64 {
+    if dtype == "BF16" || dtype == "F16" || dtype == "I16" || dtype == "U16" { return 16 }
+    if dtype == "F32" || dtype == "I32" || dtype == "U32" { return 32 }
+    if dtype == "F64" || dtype == "I64" || dtype == "U64" { return 64 }
+    if dtype == "F8_E4M3" || dtype == "F8_E5M2" || dtype == "I8" || dtype == "U8" || dtype == "BOOL" { return 8 }
+    if dtype == "F4" || dtype == "U4" { return 4 }
+    0
+}
+
+priv fn dtype_slot(dtype: str) -> u64 {
+    if dtype == "BF16" { return 0 }
+    if dtype == "F16" { return 1 }
+    if dtype == "F32" { return 2 }
+    if dtype == "F64" { return 3 }
+    if dtype == "U32" { return 4 }
+    if dtype == "I32" { return 5 }
+    if dtype == "I64" { return 6 }
+    if dtype == "U64" { return 7 }
+    if dtype == "I16" { return 8 }
+    if dtype == "U16" { return 9 }
+    if dtype == "F8_E4M3" { return 10 }
+    if dtype == "F8_E5M2" { return 11 }
+    if dtype == "I8" { return 12 }
+    if dtype == "U8" { return 13 }
+    if dtype == "BOOL" { return 14 }
+    15
+}
+
+priv fn slot_name(slot: u64) -> str {
+    match slot {
+        0 => "BF16",
+        1 => "F16",
+        2 => "F32",
+        3 => "F64",
+        4 => "U32",
+        5 => "I32",
+        6 => "I64",
+        7 => "U64",
+        8 => "I16",
+        9 => "U16",
+        10 => "F8_E4M3",
+        11 => "F8_E5M2",
+        12 => "I8",
+        13 => "U8",
+        14 => "BOOL",
+        _ => "OTHER",
+    }
+}
+
+@derive(Copy)
+priv struct SpanIdx {
+    start: u64
+    end: u64
+    tensor_idx: u64
+}
+
+/// Checks tensor byte spans for overlapping data regions.
+/// Fast path: O(N) single pass with ZERO allocations when spans are already monotonically ordered (99.9% of checkpoints).
+/// Fallback: sorts compact 24-byte `Copy` index tuples (zero string clones).
+pub fn check_overlapping_spans(tensors: [TensorInfo], mut issues: Vec<str>) {
+    let n = tensors.len()
+    if n < 2 {
+        return
+    }
+    // O(N) fast path: check if non-empty spans are already sorted and non-overlapping.
+    let prev_start: u64 = 0
+    let prev_end: u64 = 0
+    let have_prev = false
+    let monotonic = for idx in 0..n {
+        let t = tensors[idx]
+        if t.byte_end <= t.byte_start {
+            continue
+        }
+        if have_prev && (t.byte_start < prev_start || prev_end > t.byte_start) {
+            break false
+        }
+        prev_start = t.byte_start
+        prev_end = t.byte_end
+        have_prev = true
+    } else {
+        true
+    }
+    if monotonic {
+        return
+    }
+
+    // Fallback: compact Copy span sort (zero string clones)
+    let spans: Vec<SpanIdx> = Vec.with_capacity(n)
+    for idx in 0..n {
+        let t = tensors[idx]
+        if t.byte_end > t.byte_start {
+            spans.push(SpanIdx { start: t.byte_start, end: t.byte_end, tensor_idx: idx })
+        }
+    }
+    if spans.len() < 2 {
+        return
+    }
+    spans.sort_by { a, b =>
+        if a.start < b.start {
+            .Less
+        } else if a.start > b.start {
+            .Greater
+        } else if a.end < b.end {
+            .Less
+        } else if a.end > b.end {
+            .Greater
+        } else {
+            .Equal
+        }
+    }
+    for idx in 1..spans.len() {
+        let prev = spans[idx - 1]
+        let cur = spans[idx]
+        if prev.end > cur.start {
+            let na = tensors[prev.tensor_idx].name
+            let nb = tensors[cur.tensor_idx].name
+            issues.push("overlapping byte range: `$na` [${prev.start}..${prev.end}] overlaps `$nb` [${cur.start}..${cur.end}]")
+        }
+    }
+}
+
+pub fn parse_safetensors_header(
+    path: str,
+    file_bytes: u64,
+    header_json: [u8],
+) -> ModelSummary fails { ParseErr } {
+    let docs = std.json.Cursor.new(header_json)
+    let root = (docs.next_doc() catch { _ => fail .MalformedJson }) ?? fail .MalformedJson
+
+    let metadata: Map<str, str> = Map.new()
+    let dtype_counts: Map<str, u64> = Map.new()
+    let dtype_bytes: Map<str, u64> = Map.new()
+    // Stack-allocated fast counters for the 15 standard Safetensors dtypes (zero per-tensor map hashing!)
+    let slot_cnt: [u64; 15] = [0; 15]
+    let slot_byt: [u64; 15] = [0; 15]
+
+    let tensors: Vec<TensorInfo> = Vec.with_capacity(256)
+    let issues: Vec<str> = []
+    let total_params: u64 = 0
+    let lora_a_count: u64 = 0
+    let lora_rank: u64 = 0
+
+    let data_offset_base: u64 = 8 + header_json.len()
+    let payload_bytes: u64 = if file_bytes >= data_offset_base { file_bytes - data_offset_base } else { 0 }
+
+    while (root.next_field() catch { _ => fail .MalformedJson }) is .Some(entry) {
+        let key = std.json.key_str(entry.key_raw) catch { _ => fail .MalformedJson }
+        let val = entry.value
+        if key == "__metadata__" {
+            while (val.next_field() catch { std.json.Bad { .. } => .None }) is .Some(mf) {
+                if (try std.json.key_str(mf.key_raw)).ok() is .Some(mk) {
+                    if (try mf.value.as_str()).ok() is .Some(mv) {
+                        metadata.insert(mk, mv)
+                    }
+                }
+            }
+            continue
+        }
+
+        // Single-pass scan over the tensor's 3 fields (dtype, shape, data_offsets) — no 3x re-scanning!
+        let dtype = ""
+        let shape: Vec<u64> = []
+        let elems: u64 = 1
+        let has_shape = false
+        let b_start: u64 = 0
+        let b_end: u64 = 0
+        let has_offs = false
+
+        while (val.next_field() catch { _ => fail .InvalidTensor }) is .Some(tf) {
+            let fk = std.json.key_str(tf.key_raw) catch { _ => fail .InvalidTensor }
+            let fv = tf.value
+            if fk == "dtype" {
+                dtype = fv.as_str() catch { _ => fail .InvalidTensor }
+            } else if fk == "shape" {
+                has_shape = true
+                while (fv.next_elem() catch { _ => fail .InvalidTensor }) is .Some(dim_cur) {
+                    let d = dim_cur.as_u64() catch { _ => fail .InvalidTensor }
+                    shape.push(d)
+                    elems = elems.wrapping_mul(d)
+                }
+            } else if fk == "data_offsets" {
+                has_offs = true
+                b_start = ((fv.next_elem() catch { _ => fail .InvalidTensor }) ?? fail .InvalidTensor).as_u64() catch { _ => fail .InvalidTensor }
+                b_end = ((fv.next_elem() catch { _ => fail .InvalidTensor }) ?? fail .InvalidTensor).as_u64() catch { _ => fail .InvalidTensor }
+            }
+        }
+
+        if dtype.is_empty() || !has_shape || !has_offs {
+            fail .InvalidTensor
+        }
+        if shape.is_empty() {
+            elems = 1
+        }
+
+        if b_end < b_start {
+            issues.push("inverted data_offsets on `$key` ($b_start > $b_end)")
+        }
+        if b_end > payload_bytes {
+            issues.push("tensor `$key` exceeds file payload ($b_end > $payload_bytes)")
+        }
+        let blen = if b_end >= b_start { b_end - b_start } else { 0 }
+        let bits = safetensors_dtype_bits(dtype)
+        if bits > 0 {
+            let expected = (elems * bits + 7) / 8
+            if expected != blen {
+                issues.push("byte length mismatch on `$key`: expected $expected B, header says $blen B")
+            }
+        }
+
+        total_params += elems
+        if key.contains("lora_a") || key.contains("lora_A") {
+            lora_a_count += 1
+            if lora_rank == 0 && shape.len() == 2 {
+                lora_rank = if shape[0] < shape[1] { shape[0] } else { shape[1] }
+            }
+        }
+
+        let sl = dtype_slot(dtype)
+        if sl < 15 {
+            slot_cnt[sl] += 1
+            slot_byt[sl] += blen
+        } else {
+            let prev_c = dtype_counts.lookup(dtype) ?? 0
+            dtype_counts.insert(dtype.clone(), prev_c + 1)
+            let prev_b = dtype_bytes.lookup(dtype) ?? 0
+            dtype_bytes.insert(dtype.clone(), prev_b + blen)
+        }
+
+        tensors.push(TensorInfo {
+            name: key,
+            dtype,
+            shape: move shape,
+            num_params: elems,
+            byte_start: b_start,
+            byte_end: b_end,
+            byte_len: blen,
+        })
+    }
+
+    for s in 0..15u64 {
+        if slot_cnt[s] > 0 {
+            let nm = slot_name(s)
+            dtype_counts.insert(nm.clone(), slot_cnt[s])
+            dtype_bytes.insert(nm, slot_byt[s])
+        }
+    }
+
+    check_overlapping_spans(tensors.view_of(), mut issues)
+
+    let fmt_meta = metadata.lookup("format") ?? "pt"
+    let arch_label = if lora_a_count > 0 && lora_rank > 0 {
+        "LoRA adapter ($lora_a_count modules, rank=$lora_rank)"
+    } else if lora_a_count > 0 {
+        "LoRA adapter ($lora_a_count modules)"
+    } else {
+        "safetensors"
+    }
+    ModelSummary {
+        format: "safetensors ($fmt_meta)",
+        path: path.clone(),
+        shard_count: 1,
+        file_bytes,
+        header_bytes: 8 + header_json.len(),
+        payload_bytes,
+        architecture: arch_label,
+        model_name: metadata.lookup("name") ?? "",
+        num_layers: 0,
+        hidden_size: 0,
+        num_heads: 0,
+        num_kv_heads: 0,
+        head_dim: 0,
+        context_length: 0,
+        quant_bits: 0,
+        total_params,
+        lora_modules: lora_a_count,
+        lora_rank,
+        metadata: move metadata,
+        dtype_counts: move dtype_counts,
+        dtype_bytes: move dtype_bytes,
+        tensors: move tensors,
+        issues: move issues,
+    }
+}
+
+pub fn inspect_safetensors_file(path: str) -> ModelSummary needs { std.sys.Fs } fails { std.sys.IoError, ParseErr } {
+    let fd = std.sys.Fs.open(path, .Read)?
+    defer std.sys.Fs.close_quiet(move fd)
+    let st = std.sys.Fs.stat_fd(fd)?
+    if st.len < 8 {
+        fail .TooShort
+    }
+    let len_bytes = std.sys.Fs.read_exact_at(fd, 0, 8)?
+    let header_len = read_u64_le(len_bytes.view_of(), 0)?
+    // Guard against bogus header lengths (> 128 MiB) or truncated shards
+    if header_len == 0 || header_len > 134_217_728 {
+        fail .HeaderTooLarge
+    }
+    if 8 + header_len > st.len {
+        fail .BoundsExceeded
+    }
+    let header_raw = std.sys.Fs.read_exact_at(fd, 8, header_len)?
+    parse_safetensors_header(path, st.len, header_raw.view_of())?
+}

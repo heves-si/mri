@@ -1,0 +1,194 @@
+/// Exact LLM GPU VRAM & KV-Cache memory estimator (supports GQA, explicit `head_dim`, FP16/Q8_0/Q4_0 KV cache, and HF `config.json`).
+namespace mri
+
+@derive(Eq)
+pub struct VramEstimate {
+    pub weights_bytes: u64
+    pub kv_fp16_bytes: u64
+    pub kv_q8_bytes: u64
+    pub kv_q4_bytes: u64
+    pub overhead_bytes: u64
+    pub total_fp16_bytes: u64
+    pub total_q8_bytes: u64
+    pub total_q4_bytes: u64
+    pub effective_head_dim: u64
+    pub ctx_tokens: u64
+    pub batch_size: u64
+}
+
+pub fn estimate_vram(m: ModelSummary, ctx_tokens: u64, batch_size: u64) -> VramEstimate {
+    let bsz = if batch_size == 0 { 1 } else { batch_size }
+    let weights = m.payload_bytes
+    let head_dim: u64 = if m.head_dim > 0 {
+        m.head_dim
+    } else if m.num_heads > 0 && m.hidden_size > 0 {
+        m.hidden_size / m.num_heads
+    } else {
+        128
+    }
+    let kv_heads = if m.num_kv_heads > 0 { m.num_kv_heads } else { m.num_heads }
+    // KV cache = 2 (K+V) * n_layers * n_kv_heads * head_dim * ctx * batch * elem_bytes
+    let kv_elems = 2 * m.num_layers * kv_heads * head_dim * ctx_tokens * bsz
+    let kv_fp16 = kv_elems * 2
+    let kv_q8 = kv_elems
+    let kv_q4 = kv_elems / 2
+    // Activation & allocator workspace (~10% of weights + 256 MiB floor)
+    let overhead = (weights / 10) + 268_435_456
+    VramEstimate {
+        weights_bytes: weights,
+        kv_fp16_bytes: kv_fp16,
+        kv_q8_bytes: kv_q8,
+        kv_q4_bytes: kv_q4,
+        overhead_bytes: overhead,
+        total_fp16_bytes: weights + kv_fp16 + overhead,
+        total_q8_bytes: weights + kv_q8 + overhead,
+        total_q4_bytes: weights + kv_q4 + overhead,
+        effective_head_dim: head_dim,
+        ctx_tokens,
+        batch_size: bsz,
+    }
+}
+
+priv fn apply_config_json(cfg_path: str, mut m: ModelSummary) needs { std.sys.Fs } {
+    if (try std.sys.Fs.read_text(cfg_path)).ok() is .Some(raw) {
+        let bytes = std.bytes.of_str(raw)
+        let docs = std.json.Cursor.new(bytes.view_of())
+        if (try docs.next_doc()).ok() is .Some(opt_root) {
+            if opt_root is .Some(root) {
+                if (try root.field("model_type")).ok() is .Some(c) {
+                    if (try c.as_str()).ok() is .Some(mt) {
+                        if m.lora_modules == 0 {
+                            m.architecture = mt
+                        }
+                    }
+                }
+                if (try root.field("num_hidden_layers")).ok() is .Some(c) {
+                    if (try c.as_u64()).ok() is .Some(v) { m.num_layers = v }
+                }
+                if (try root.field("hidden_size")).ok() is .Some(c) {
+                    if (try c.as_u64()).ok() is .Some(v) { m.hidden_size = v }
+                }
+                if (try root.field("num_attention_heads")).ok() is .Some(c) {
+                    if (try c.as_u64()).ok() is .Some(v) { m.num_heads = v }
+                }
+                if (try root.field("num_key_value_heads")).ok() is .Some(c) {
+                    if (try c.as_u64()).ok() is .Some(v) { m.num_kv_heads = v }
+                }
+                if (try root.field("head_dim")).ok() is .Some(c) {
+                    if (try c.as_u64()).ok() is .Some(v) { m.head_dim = v }
+                }
+                if (try root.field("max_position_embeddings")).ok() is .Some(c) {
+                    if (try c.as_u64()).ok() is .Some(v) { m.context_length = v }
+                }
+                if (try root.field("quantization")).ok() is .Some(q) {
+                    if (try q.field("bits")).ok() is .Some(b) {
+                        if (try b.as_u64()).ok() is .Some(v) { m.quant_bits = v }
+                    }
+                } else if (try root.field("quantization_config")).ok() is .Some(q) {
+                    if (try q.field("bits")).ok() is .Some(b) {
+                        if (try b.as_u64()).ok() is .Some(v) { m.quant_bits = v }
+                    }
+                }
+                if m.num_kv_heads == 0 {
+                    m.num_kv_heads = m.num_heads
+                }
+            }
+        }
+    }
+}
+
+pub fn enrich_from_dir_config(dir: str, mut m: ModelSummary) needs { std.sys.Fs } {
+    if m.num_layers > 0 {
+        return
+    }
+    apply_config_json("$dir/config.json", mut m)
+}
+
+/// If inspecting a Hugging Face `.safetensors` file, enrich architecture fields from sibling `config.json` when present.
+pub fn enrich_from_sibling_config(mut m: ModelSummary) needs { std.sys.Fs } {
+    if m.num_layers > 0 {
+        return
+    }
+    let last_slash: Option<u64> = .None
+    for idx in 0..m.path.len() {
+        let ch = m.path.byte(idx)
+        if ch == '/' || ch == '\\' {
+            last_slash = .Some(idx)
+        }
+    }
+    let cfg_path = match last_slash {
+        .Some(pos) => {
+            let b = std.bytes.Bytes.new()
+            for idx in 0..(pos + 1) {
+                b.push_byte(m.path.byte(idx))
+            }
+            b.push_str("config.json")
+            b.to_str() ?? "config.json"
+        },
+        .None => "config.json",
+    }
+    apply_config_json(cfg_path, mut m)
+}
+
+pub fn format_vram_report(m: ModelSummary, est: VramEstimate) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_str("VRAM Estimate — ${m.path}\n")
+    out.push_str("  Architecture : ${m.architecture}")
+    if m.num_layers > 0 {
+        out.push_str(" (${m.num_layers}L, d=${m.hidden_size}, heads=${m.num_heads}/${m.num_kv_heads} kv, head_dim=${est.effective_head_dim})\n")
+    } else {
+        out.push_str(" (architecture dims unavailable; showing weights + overhead)\n")
+    }
+    out.push_str("  Context      : ${est.ctx_tokens} tokens (batch=${est.batch_size})\n")
+    out.push_str("  Weights      : ${fmt_bytes(est.weights_bytes)}\n")
+    out.push_str("  KV Cache FP16: ${fmt_bytes(est.kv_fp16_bytes)}\n")
+    out.push_str("  KV Cache Q8_0: ${fmt_bytes(est.kv_q8_bytes)}\n")
+    out.push_str("  KV Cache Q4_0: ${fmt_bytes(est.kv_q4_bytes)}\n")
+    out.push_str("  Runtime Buf  : ${fmt_bytes(est.overhead_bytes)}\n")
+    out.push_str("  Total (FP16) : ${fmt_bytes(est.total_fp16_bytes)}\n")
+    out.push_str("  Total (Q8_0) : ${fmt_bytes(est.total_q8_bytes)}\n")
+    out.push_str("  Total (Q4_0) : ${fmt_bytes(est.total_q4_bytes)}\n\n")
+    out.push_str("Hardware Fit (FP16 / Q8_0 / Q4_0 KV):\n")
+    let tiers: [(str, u64)] = [
+        (" 8 GiB GPU / Laptop ", 8 * 1024 * 1024 * 1024),
+        ("16 GiB GPU / Mac    ", 16 * 1024 * 1024 * 1024),
+        ("18 GiB M3 Pro       ", 18 * 1024 * 1024 * 1024),
+        ("24 GiB RTX 4090/3090", 24 * 1024 * 1024 * 1024),
+        ("36 GiB M3/M4 Pro/Max", 36 * 1024 * 1024 * 1024),
+        ("48 GiB A6000 / L40S ", 48 * 1024 * 1024 * 1024),
+        ("80 GiB A100 / H100  ", 80 * 1024 * 1024 * 1024),
+    ]
+    for idx in 0..tiers.len() {
+        let label = tiers[idx].0
+        let cap = tiers[idx].1
+        let f16_ok = if est.total_fp16_bytes <= cap { "FIT " } else { "NO  " }
+        let q8_ok = if est.total_q8_bytes <= cap { "FIT " } else { "NO  " }
+        let q4_ok = if est.total_q4_bytes <= cap { "FIT" } else { "NO " }
+        out.push_str("  $label : $f16_ok / $q8_ok / $q4_ok\n")
+    }
+    out.to_str() ?? ""
+}
+
+pub fn format_vram_json(m: ModelSummary, est: VramEstimate) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_str("{\n")
+    out.push_str("  \"path\": \"${json_escape(m.path)}\",\n")
+    out.push_str("  \"architecture\": \"${json_escape(m.architecture)}\",\n")
+    out.push_str("  \"num_layers\": ${m.num_layers},\n")
+    out.push_str("  \"hidden_size\": ${m.hidden_size},\n")
+    out.push_str("  \"num_heads\": ${m.num_heads},\n")
+    out.push_str("  \"num_kv_heads\": ${m.num_kv_heads},\n")
+    out.push_str("  \"head_dim\": ${est.effective_head_dim},\n")
+    out.push_str("  \"ctx_tokens\": ${est.ctx_tokens},\n")
+    out.push_str("  \"batch_size\": ${est.batch_size},\n")
+    out.push_str("  \"weights_bytes\": ${est.weights_bytes},\n")
+    out.push_str("  \"kv_fp16_bytes\": ${est.kv_fp16_bytes},\n")
+    out.push_str("  \"kv_q8_bytes\": ${est.kv_q8_bytes},\n")
+    out.push_str("  \"kv_q4_bytes\": ${est.kv_q4_bytes},\n")
+    out.push_str("  \"overhead_bytes\": ${est.overhead_bytes},\n")
+    out.push_str("  \"total_fp16_bytes\": ${est.total_fp16_bytes},\n")
+    out.push_str("  \"total_q8_bytes\": ${est.total_q8_bytes},\n")
+    out.push_str("  \"total_q4_bytes\": ${est.total_q4_bytes}\n")
+    out.push_str("}\n")
+    out.to_str() ?? "{}"
+}

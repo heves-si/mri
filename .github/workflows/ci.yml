@@ -1,0 +1,37 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  check-lint-test-build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Blood toolchain
+        run: |
+          curl -fsSL https://blood-lang.org/install.sh | sh
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+
+      - name: Show Blood version
+        run: blood --version
+
+      - name: Typecheck
+        run: blood check .
+
+      - name: Lint (zero warnings/advices)
+        run: blood lint .
+
+      - name: Run native LLVM test suite (MemFs + property tests)
+        run: blood test --engine native .
+
+      - name: Build release binary (LLVM -O3 + ThinLTO)
+        run: |
+          blood build --release --lto=thin -o ./mri
+          ls -lh ./mri
+          ./mri --version
+          ./mri --help

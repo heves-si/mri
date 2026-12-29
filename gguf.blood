@@ -1,0 +1,364 @@
+/// Zero-load binary GGUF v2 / v3 parser, metadata extractor, and alignment/overlap/bounds verifier.
+/// Reads only the binary header window via `std.sys.Fs.read_exact_at` — never loads multi-GB weights.
+namespace mri
+
+@derive(Copy)
+priv struct BinCursor {
+    at: u64
+}
+
+pub fn ggml_type_name(code: u32) -> str {
+    match code {
+        0u32 => "F32",
+        1u32 => "F16",
+        2u32 => "Q4_0",
+        3u32 => "Q4_1",
+        6u32 => "Q5_0",
+        7u32 => "Q5_1",
+        8u32 => "Q8_0",
+        9u32 => "Q8_1",
+        10u32 => "Q2_K",
+        11u32 => "Q3_K",
+        12u32 => "Q4_K",
+        13u32 => "Q5_K",
+        14u32 => "Q6_K",
+        15u32 => "Q8_K",
+        16u32 => "IQ2_XXS",
+        17u32 => "IQ2_XS",
+        18u32 => "IQ3_XXS",
+        19u32 => "IQ1_S",
+        20u32 => "IQ4_NL",
+        21u32 => "IQ3_S",
+        22u32 => "IQ2_S",
+        23u32 => "IQ4_XS",
+        24u32 => "I8",
+        25u32 => "I16",
+        26u32 => "I32",
+        27u32 => "I64",
+        28u32 => "F64",
+        29u32 => "IQ1_M",
+        30u32 => "BF16",
+        _ => "GGML_$code",
+    }
+}
+
+/// Returns `(block_size, type_bytes)` for exact GGML tensor byte-length verification.
+pub fn ggml_block_spec(code: u32) -> (u64, u64) {
+    match code {
+        0u32 => (1, 4),       // F32
+        1u32 => (1, 2),       // F16
+        2u32 => (32, 18),     // Q4_0
+        3u32 => (32, 20),     // Q4_1
+        6u32 => (32, 22),     // Q5_0
+        7u32 => (32, 24),     // Q5_1
+        8u32 => (32, 34),     // Q8_0
+        9u32 => (32, 36),     // Q8_1
+        10u32 => (256, 84),   // Q2_K
+        11u32 => (256, 110),  // Q3_K
+        12u32 => (256, 144),  // Q4_K
+        13u32 => (256, 176),  // Q5_K
+        14u32 => (256, 210),  // Q6_K
+        15u32 => (256, 292),  // Q8_K
+        20u32 => (32, 18),    // IQ4_NL
+        23u32 => (256, 136),  // IQ4_XS
+        24u32 => (1, 1),      // I8
+        25u32 => (1, 2),      // I16
+        26u32 => (1, 4),      // I32
+        27u32 => (1, 8),      // I64
+        28u32 => (1, 8),      // F64
+        30u32 => (1, 2),      // BF16
+        _ => (1, 0),
+    }
+}
+
+priv fn take_u32(buf: [u8], mut c: BinCursor) -> u32 fails { ParseErr } {
+    let v = read_u32_le(buf, c.at)?
+    c.at += 4
+    v
+}
+
+priv fn take_u64(buf: [u8], mut c: BinCursor) -> u64 fails { ParseErr } {
+    let v = read_u64_le(buf, c.at)?
+    c.at += 8
+    v
+}
+
+priv fn take_str(buf: [u8], mut c: BinCursor) -> str fails { ParseErr } {
+    let n = take_u64(buf, mut c)?
+    if n > 16_777_216 || c.at + n > buf.len() {
+        fail .TooShort
+    }
+    let out = std.bytes.Bytes.with_capacity(n)
+    for idx in 0..n {
+        out.push_byte(buf[c.at + idx])
+    }
+    c.at += n
+    out.to_str() ?? ""
+}
+
+priv fn skip_bytes(buf: [u8], mut c: BinCursor, n: u64) fails { ParseErr } {
+    if n > buf.len() || c.at + n > buf.len() {
+        fail .TooShort
+    }
+    c.at += n
+}
+
+priv fn read_gguf_value(buf: [u8], mut c: BinCursor, vtype: u32) -> str fails { ParseErr } {
+    match vtype {
+        0u32 => { // UINT8
+            if c.at + 1 > buf.len() { fail .TooShort }
+            let v = buf[c.at].to_u64()
+            c.at += 1
+            "$v"
+        },
+        1u32 => { // INT8
+            if c.at + 1 > buf.len() { fail .TooShort }
+            let v = buf[c.at].to_u64()
+            c.at += 1
+            "$v"
+        },
+        2u32 => { // UINT16
+            if c.at + 2 > buf.len() { fail .TooShort }
+            let v = buf[c.at].to_u64() | (buf[c.at + 1].to_u64() << 8)
+            c.at += 2
+            "$v"
+        },
+        3u32 => { // INT16
+            if c.at + 2 > buf.len() { fail .TooShort }
+            let v = buf[c.at].to_u64() | (buf[c.at + 1].to_u64() << 8)
+            c.at += 2
+            "$v"
+        },
+        4u32 => { // UINT32
+            let v = take_u32(buf, mut c)?
+            "$v"
+        },
+        5u32 => { // INT32
+            let v = take_u32(buf, mut c)?
+            "$v"
+        },
+        6u32 => { // FLOAT32
+            skip_bytes(buf, mut c, 4)?
+            "<f32>"
+        },
+        7u32 => { // BOOL
+            if c.at + 1 > buf.len() { fail .TooShort }
+            let b = buf[c.at] != 0u8
+            c.at += 1
+            if b { "true" } else { "false" }
+        },
+        8u32 => take_str(buf, mut c)?, // STRING
+        9u32 => { // ARRAY
+            let elem_ty = take_u32(buf, mut c)?
+            let count = take_u64(buf, mut c)?
+            if count > 16_777_216 {
+                fail .HeaderTooLarge
+            }
+            let fixed_sz: u64 = match elem_ty {
+                0u32 | 1u32 | 7u32 => 1,
+                2u32 | 3u32 => 2,
+                4u32 | 5u32 | 6u32 => 4,
+                10u32 | 11u32 | 12u32 => 8,
+                _ => 0,
+            }
+            if fixed_sz > 0 {
+                skip_bytes(buf, mut c, count * fixed_sz)?
+            } else {
+                for _ in 0..count {
+                    let _ = read_gguf_value(buf, mut c, elem_ty)?
+                }
+            }
+            "[$count items]"
+        },
+        10u32 => { // UINT64
+            let v = take_u64(buf, mut c)?
+            "$v"
+        },
+        11u32 => { // INT64
+            let v = take_u64(buf, mut c)?
+            "$v"
+        },
+        12u32 => { // FLOAT64
+            skip_bytes(buf, mut c, 8)?
+            "<f64>"
+        },
+        _ => fail .UnsupportedValueType,
+    }
+}
+
+priv fn meta_u64(m: Map<str, str>, key: str) -> u64 {
+    if m.lookup(key) is .Some(v) {
+        return v.parse_u64() catch { std.Malformed { .. } | std.Overflow { .. } => 0 }
+    }
+    0
+}
+
+pub fn parse_gguf_bytes(path: str, file_bytes: u64, buf: [u8]) -> ModelSummary fails { ParseErr } {
+    if buf.len() < 24 {
+        fail .TooShort
+    }
+    // Magic bytes: "GGUF"
+    if buf[0] != 'G' || buf[1] != 'G' || buf[2] != 'U' || buf[3] != 'F' {
+        fail .BadMagic
+    }
+    let cur = BinCursor { at: 4 }
+    let version = take_u32(buf, mut cur)?
+    if version != 2u32 && version != 3u32 {
+        fail .UnsupportedVersion
+    }
+    let tensor_count = take_u64(buf, mut cur)?
+    let kv_count = take_u64(buf, mut cur)?
+    if tensor_count > 1_000_000 || kv_count > 1_000_000 {
+        fail .HeaderTooLarge
+    }
+
+    let metadata: Map<str, str> = Map.new()
+    for _ in 0..kv_count {
+        let key = take_str(buf, mut cur)?
+        let vtype = take_u32(buf, mut cur)?
+        let val = read_gguf_value(buf, mut cur, vtype)?
+        if val.len() <= 256 {
+            metadata.insert(key, val)
+        }
+    }
+
+    let alignment: u64 = meta_u64(metadata, "general.alignment")
+    let align = if alignment == 0 { 32 } else { alignment }
+
+    let tensors: Vec<TensorInfo> = Vec.with_capacity(tensor_count)
+    let dtype_counts: Map<str, u64> = Map.new()
+    let dtype_bytes: Map<str, u64> = Map.new()
+    let q_cnt: [u64; 32] = [0; 32]
+    let q_byt: [u64; 32] = [0; 32]
+    let issues: Vec<str> = []
+    let total_params: u64 = 0
+
+    for _ in 0..tensor_count {
+        let tname = take_str(buf, mut cur)?
+        let n_dims = take_u32(buf, mut cur)?
+        if n_dims > 8u32 {
+            fail .InvalidTensor
+        }
+        let shape: Vec<u64> = []
+        let elems: u64 = 1
+        for _ in 0..n_dims.to_u64() {
+            let d = take_u64(buf, mut cur)?
+            shape.push(d)
+            elems = elems.wrapping_mul(d)
+        }
+        let gtype = take_u32(buf, mut cur)?
+        let offset = take_u64(buf, mut cur)?
+        if offset % align != 0 {
+            issues.push("tensor `$tname` offset $offset is not aligned to $align bytes")
+        }
+        let dtype_str = ggml_type_name(gtype)
+        let spec = ggml_block_spec(gtype)
+        let blen: u64 = if spec.1 > 0 && spec.0 > 0 {
+            ((elems + spec.0 - 1) / spec.0) * spec.1
+        } else {
+            0
+        }
+        total_params += elems
+        let gt_idx = gtype.to_u64()
+        if gt_idx < 32 {
+            q_cnt[gt_idx] += 1
+            q_byt[gt_idx] += blen
+        } else {
+            let prev_c = dtype_counts.lookup(dtype_str) ?? 0
+            dtype_counts.insert(dtype_str.clone(), prev_c + 1)
+            let prev_b = dtype_bytes.lookup(dtype_str) ?? 0
+            dtype_bytes.insert(dtype_str.clone(), prev_b + blen)
+        }
+
+        tensors.push(TensorInfo {
+            name: tname,
+            dtype: dtype_str,
+            shape: move shape,
+            num_params: elems,
+            byte_start: offset,
+            byte_end: offset + blen,
+            byte_len: blen,
+        })
+    }
+
+    for g in 0..32u64 {
+        if q_cnt[g] > 0 {
+            let nm = ggml_type_name(g.to_u32())
+            dtype_counts.insert(nm.clone(), q_cnt[g])
+            dtype_bytes.insert(nm, q_byt[g])
+        }
+    }
+
+    let rem = cur.at % align
+    let data_start = if rem == 0 { cur.at } else { cur.at + (align - rem) }
+    let payload_bytes = if file_bytes >= data_start { file_bytes - data_start } else { 0 }
+
+    for idx in 0..tensors.len() {
+        let t = tensors[idx]
+        if t.byte_end > payload_bytes {
+            issues.push("tensor `${t.name}` exceeds GGUF data section (${t.byte_end} > $payload_bytes)")
+        }
+    }
+    check_overlapping_spans(tensors.view_of(), mut issues)
+
+    let arch = metadata.lookup("general.architecture") ?? "unknown"
+    let mname = metadata.lookup("general.name") ?? ""
+    let n_layers = meta_u64(metadata, "$arch.block_count")
+    let hidden = meta_u64(metadata, "$arch.embedding_length")
+    let n_heads = meta_u64(metadata, "$arch.attention.head_count")
+    let n_kv = meta_u64(metadata, "$arch.attention.head_count_kv")
+    let key_len = meta_u64(metadata, "$arch.attention.key_length")
+    let ctx_len = meta_u64(metadata, "$arch.context_length")
+
+    ModelSummary {
+        format: "gguf v$version",
+        path: path.clone(),
+        shard_count: 1,
+        file_bytes,
+        header_bytes: data_start,
+        payload_bytes,
+        architecture: arch,
+        model_name: mname,
+        num_layers: n_layers,
+        hidden_size: hidden,
+        num_heads: n_heads,
+        num_kv_heads: if n_kv == 0 { n_heads } else { n_kv },
+        head_dim: key_len,
+        context_length: ctx_len,
+        quant_bits: 0,
+        total_params,
+        lora_modules: 0,
+        lora_rank: 0,
+        metadata: move metadata,
+        dtype_counts: move dtype_counts,
+        dtype_bytes: move dtype_bytes,
+        tensors: move tensors,
+        issues: move issues,
+    }
+}
+
+pub fn inspect_gguf_file(path: str) -> ModelSummary needs { std.sys.Fs } fails { std.sys.IoError, ParseErr } {
+    let fd = std.sys.Fs.open(path, .Read)?
+    defer std.sys.Fs.close_quiet(move fd)
+    let st = std.sys.Fs.stat_fd(fd)?
+    if st.len < 24 {
+        fail .TooShort
+    }
+    // Progressive header read: start at 1 MiB, grow up to 64 MiB only if vocab metadata is huge (never loads multi-GB weights!)
+    let win: u64 = if st.len < 1_048_576 { st.len } else { 1_048_576 }
+    loop {
+        let head = std.sys.Fs.read_exact_at(fd, 0, win)?
+        let parsed = try { parse_gguf_bytes(path, st.len, head.view_of())? } catch {
+            ParseErr.TooShort => {
+                if win >= st.len || win >= 67_108_864 {
+                    fail .TooShort
+                }
+                let next = win * 4
+                win = if next > st.len { st.len } else { next }
+                continue
+            },
+            e => fail e,
+        }
+        return parsed
+    }
+}

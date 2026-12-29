@@ -1,0 +1,345 @@
+/// Comprehensive native LLVM unit & property-based test suite for `mri`
+/// using `std.sys.MemFs`, `std.sys.Stdio.Capture`, and `std.Tape`.
+namespace mri
+
+priv fn push_u32_le(mut b: std.bytes.Bytes, v: u32) {
+    b.push_byte((v & 0xFFu32).to_u8())
+    b.push_byte(((v >> 8) & 0xFFu32).to_u8())
+    b.push_byte(((v >> 16) & 0xFFu32).to_u8())
+    b.push_byte(((v >> 24) & 0xFFu32).to_u8())
+}
+
+priv fn push_u64_le(mut b: std.bytes.Bytes, v: u64) {
+    push_u32_le(mut b, (v & 0xFFFF_FFFFu64).to_u32())
+    push_u32_le(mut b, ((v >> 32) & 0xFFFF_FFFFu64).to_u32())
+}
+
+priv fn push_gguf_str(mut b: std.bytes.Bytes, s: str) {
+    push_u64_le(mut b, s.len())
+    b.push_str(s)
+}
+
+priv fn make_safetensors_bytes(header_json: str, payload_len: u64) -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    push_u64_le(mut b, header_json.len())
+    b.push_str(header_json)
+    for _ in 0..payload_len {
+        b.push_byte(0u8)
+    }
+    std.bytes.Bytes.into_vec(move b)
+}
+
+test "safetensors valid LoRA inspect detects modules and rank under MemFs" {
+    let hdr = "{\"__metadata__\":{\"format\":\"mlx\"},\"model.layers.0.self_attn.q_proj.lora_a\":{\"dtype\":\"BF16\",\"shape\":[64,16],\"data_offsets\":[0,2048]},\"model.layers.0.self_attn.q_proj.lora_b\":{\"dtype\":\"BF16\",\"shape\":[16,64],\"data_offsets\":[2048,4096]}}"
+    let raw = make_safetensors_bytes(hdr, 4096)
+    provide { std.sys.MemFs } {
+        std.sys.Fs.write("/lora.safetensors", raw)?
+        let m = inspect_any_file("/lora.safetensors")?
+        assert m.tensors.len() == 2
+        assert m.total_params == 2048
+        assert m.lora_modules == 1
+        assert m.lora_rank == 16
+        assert m.issues.is_empty()
+        assert m.dtype_counts.lookup("BF16") == .Some(2)
+        assert fmt_bpw(m.payload_bytes, m.total_params) == "16.00 bpw"
+    }
+}
+
+test "safetensors catches truncated payload and byte-length mismatch" {
+    let hdr = "{\"w\":{\"dtype\":\"F32\",\"shape\":[4,4],\"data_offsets\":[0,64]}}"
+    let truncated = make_safetensors_bytes(hdr, 32)
+    provide { std.sys.MemFs, std.sys.Stdio.Capture } {
+        std.sys.Fs.write("/bad.safetensors", truncated)?
+        let code = run_cli(["verify", "/bad.safetensors"])
+        assert code == 2u8
+        assert std.sys.Stdio.Capture.stdout_text()?.contains("FAIL")
+    }
+}
+
+test "safetensors catches overlapping tensor byte ranges" {
+    let hdr = "{\"a\":{\"dtype\":\"F32\",\"shape\":[4],\"data_offsets\":[0,16]},\"b\":{\"dtype\":\"F32\",\"shape\":[4],\"data_offsets\":[8,24]}}"
+    let raw = make_safetensors_bytes(hdr, 32)
+    provide { std.sys.MemFs } {
+        std.sys.Fs.write("/overlap.safetensors", raw)?
+        let m = inspect_any_file("/overlap.safetensors")?
+        assert m.issues.len() == 1
+        assert m.issues[0].contains("overlapping byte range")
+    }
+}
+
+test "gguf v3 binary parser extracts metadata explicit head_dim quant blocks and verifies bounds" {
+    let b = std.bytes.Bytes.new()
+    b.push_str("GGUF")
+    push_u32_le(mut b, 3u32) // version 3
+    push_u64_le(mut b, 2)    // 2 tensors
+    push_u64_le(mut b, 6)    // 6 metadata kv pairs
+
+    // KV 1: general.architecture = "qwen3"
+    push_gguf_str(mut b, "general.architecture")
+    push_u32_le(mut b, 8u32)
+    push_gguf_str(mut b, "qwen3")
+
+    // KV 2: general.name = "Heves-Blood-4B"
+    push_gguf_str(mut b, "general.name")
+    push_u32_le(mut b, 8u32)
+    push_gguf_str(mut b, "Heves-Blood-4B")
+
+    // KV 3: qwen3.block_count = 36
+    push_gguf_str(mut b, "qwen3.block_count")
+    push_u32_le(mut b, 4u32)
+    push_u32_le(mut b, 36u32)
+
+    // KV 4: qwen3.embedding_length = 2560
+    push_gguf_str(mut b, "qwen3.embedding_length")
+    push_u32_le(mut b, 4u32)
+    push_u32_le(mut b, 2560u32)
+
+    // KV 5: qwen3.attention.head_count = 32
+    push_gguf_str(mut b, "qwen3.attention.head_count")
+    push_u32_le(mut b, 4u32)
+    push_u32_le(mut b, 32u32)
+
+    // KV 6: qwen3.attention.key_length = 128 (explicit head_dim != 2560/32)
+    push_gguf_str(mut b, "qwen3.attention.key_length")
+    push_u32_le(mut b, 4u32)
+    push_u32_le(mut b, 128u32)
+
+    // Tensor 1: blk.0.attn_q.weight [256] Q4_K (type 12 -> 144 bytes) at offset 0
+    push_gguf_str(mut b, "blk.0.attn_q.weight")
+    push_u32_le(mut b, 1u32)
+    push_u64_le(mut b, 256)
+    push_u32_le(mut b, 12u32)
+    push_u64_le(mut b, 0)
+
+    // Tensor 2: token_embd.weight [64] BF16 (type 30 -> 128 bytes) at offset 160 (aligned to 32)
+    push_gguf_str(mut b, "token_embd.weight")
+    push_u32_le(mut b, 1u32)
+    push_u64_le(mut b, 64)
+    push_u32_le(mut b, 30u32)
+    push_u64_le(mut b, 160)
+
+    let rem = b.len() % 32
+    if rem != 0 {
+        for _ in 0..(32 - rem) { b.push_byte(0u8) }
+    }
+    for _ in 0..320 { b.push_byte(0u8) }
+
+    let raw = std.bytes.Bytes.into_vec(move b)
+    provide { std.sys.MemFs } {
+        std.sys.Fs.write("/model.gguf", raw)?
+        let m = inspect_any_file("/model.gguf")?
+        assert m.format == "gguf v3"
+        assert m.architecture == "qwen3"
+        assert m.model_name == "Heves-Blood-4B"
+        assert m.num_layers == 36
+        assert m.hidden_size == 2560
+        assert m.head_dim == 128
+        assert m.tensors.len() == 2
+        assert m.total_params == 320
+        assert m.issues.is_empty()
+        assert m.dtype_counts.lookup("Q4_K") == .Some(1)
+        assert m.dtype_counts.lookup("BF16") == .Some(1)
+
+        let est = estimate_vram(m, 4096, 1)
+        assert est.effective_head_dim == 128
+        assert est.kv_fp16_bytes == est.kv_q8_bytes * 2
+        assert est.kv_q8_bytes == est.kv_q4_bytes * 2
+        assert est.total_fp16_bytes > est.weights_bytes
+    }
+}
+
+test "gguf catches misaligned tensor offset and overlapping tensors" {
+    let b = std.bytes.Bytes.new()
+    b.push_str("GGUF")
+    push_u32_le(mut b, 3u32)
+    push_u64_le(mut b, 2)
+    push_u64_le(mut b, 0)
+
+    // Tensor 1: 64 BF16 elems -> 128 bytes at offset 0
+    push_gguf_str(mut b, "t1")
+    push_u32_le(mut b, 1u32)
+    push_u64_le(mut b, 64)
+    push_u32_le(mut b, 30u32)
+    push_u64_le(mut b, 0)
+
+    // Tensor 2: misaligned (16 % 32 != 0) AND overlaps [0..128]
+    push_gguf_str(mut b, "t2")
+    push_u32_le(mut b, 1u32)
+    push_u64_le(mut b, 32)
+    push_u32_le(mut b, 30u32)
+    push_u64_le(mut b, 16)
+
+    let rem = b.len() % 32
+    if rem != 0 {
+        for _ in 0..(32 - rem) { b.push_byte(0u8) }
+    }
+    for _ in 0..256 { b.push_byte(0u8) }
+
+    let raw = std.bytes.Bytes.into_vec(move b)
+    provide { std.sys.MemFs } {
+        std.sys.Fs.write("/misaligned.gguf", raw)?
+        let m = inspect_any_file("/misaligned.gguf")?
+        assert m.issues.len() == 2
+    }
+}
+
+test "multi-shard Hugging Face directory merges shards and enriches config.json" {
+    let s1 = "{\"w0\":{\"dtype\":\"BF16\",\"shape\":[4,4],\"data_offsets\":[0,32]}}"
+    let s2 = "{\"w1\":{\"dtype\":\"BF16\",\"shape\":[4,8],\"data_offsets\":[0,64]}}"
+    let index_json = "{\"metadata\":{},\"weight_map\":{\"w0\":\"model-00001-of-00002.safetensors\",\"w1\":\"model-00002-of-00002.safetensors\"}}"
+    let cfg_json = "{\"model_type\":\"qwen3\",\"num_hidden_layers\":36,\"hidden_size\":2560,\"num_attention_heads\":32,\"num_key_value_heads\":8,\"head_dim\":128,\"max_position_embeddings\":262144}"
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/hf_model")?
+        std.sys.Fs.write("/hf_model/model-00001-of-00002.safetensors", make_safetensors_bytes(s1, 32))?
+        std.sys.Fs.write("/hf_model/model-00002-of-00002.safetensors", make_safetensors_bytes(s2, 64))?
+        std.sys.write_text("/hf_model/model.safetensors.index.json", index_json)?
+        std.sys.write_text("/hf_model/config.json", cfg_json)?
+
+        let m = inspect_any_file("/hf_model")?
+        assert m.shard_count == 2
+        assert m.tensors.len() == 2
+        assert m.total_params == 48
+        assert m.architecture == "qwen3"
+        assert m.num_layers == 36
+        assert m.num_kv_heads == 8
+        assert m.head_dim == 128
+        assert m.issues.is_empty()
+    }
+}
+
+test "checkpoint diff detects added removed and reshaped tensors and emits json" {
+    let ha = "{\"a\":{\"dtype\":\"BF16\",\"shape\":[4,4],\"data_offsets\":[0,32]},\"b\":{\"dtype\":\"F16\",\"shape\":[8],\"data_offsets\":[32,48]}}"
+    let hb = "{\"a\":{\"dtype\":\"BF16\",\"shape\":[4,4],\"data_offsets\":[0,32]},\"b\":{\"dtype\":\"BF16\",\"shape\":[8],\"data_offsets\":[32,48]},\"c\":{\"dtype\":\"F32\",\"shape\":[2],\"data_offsets\":[48,56]}}"
+    provide { std.sys.MemFs, std.sys.Stdio.Capture } {
+        std.sys.Fs.write("/a.safetensors", make_safetensors_bytes(ha, 48))?
+        std.sys.Fs.write("/b.safetensors", make_safetensors_bytes(hb, 56))?
+        let ma = inspect_any_file("/a.safetensors")?
+        let mb = inspect_any_file("/b.safetensors")?
+        let d = diff_models(ma, mb)
+        assert d.unchanged_count == 1
+        assert d.added.len() == 1 && d.added[0] == "c"
+        assert d.removed.is_empty()
+        assert d.changed.len() == 1 && d.changed[0].name == "b" && d.changed[0].kind == "dtype"
+
+        let code = run_cli(["diff", "/a.safetensors", "/b.safetensors", "--json"])
+        assert code == 0u8
+        let out = std.sys.Stdio.Capture.stdout_text()?
+        assert out.contains("\"changed_count\": 1")
+        assert out.contains("\"added_count\": 1")
+    }
+}
+
+test "cli meta filter and vram json work cleanly under Capture" {
+    let hdr = "{\"__metadata__\":{\"format\":\"pt\",\"trainer\":\"heves\",\"author\":\"blood\"},\"w\":{\"dtype\":\"BF16\",\"shape\":[4,4],\"data_offsets\":[0,32]}}"
+    provide { std.sys.MemFs, std.sys.Stdio.Capture } {
+        std.sys.Fs.write("/m.safetensors", make_safetensors_bytes(hdr, 32))?
+        let c1 = run_cli(["meta", "/m.safetensors", "--filter", "train", "--json"])
+        assert c1 == 0u8
+        let s1 = std.sys.Stdio.Capture.stdout_text()?
+        assert s1.contains("\"trainer\": \"heves\"")
+        assert !s1.contains("\"author\"")
+
+        let c2 = run_cli(["vram", "/m.safetensors", "--ctx", "4096", "--json"])
+        assert c2 == 0u8
+        let s2 = std.sys.Stdio.Capture.stdout_text()?
+        assert s2.contains("\"ctx_tokens\": 4096")
+        assert s2.contains("\"total_q4_bytes\"")
+    }
+}
+
+test "mlx 4-bit packed U32 weights unpack effective parameter count and bpw" {
+    let hdr = "{\"w.weight\":{\"dtype\":\"U32\",\"shape\":[4,4],\"data_offsets\":[0,64]},\"w.scales\":{\"dtype\":\"BF16\",\"shape\":[4,1],\"data_offsets\":[64,72]},\"w.biases\":{\"dtype\":\"BF16\",\"shape\":[4,1],\"data_offsets\":[72,80]}}"
+    let cfg = "{\"model_type\":\"qwen3\",\"num_hidden_layers\":2,\"hidden_size\":128,\"num_attention_heads\":4,\"num_key_value_heads\":2,\"quantization\":{\"group_size\":64,\"bits\":4}}"
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/mlx4")?
+        std.sys.Fs.write("/mlx4/model.safetensors", make_safetensors_bytes(hdr, 80))?
+        std.sys.write_text("/mlx4/config.json", cfg)?
+        let m = inspect_any_file("/mlx4")?
+        assert m.quant_bits == 4
+        assert m.total_params == 24
+        assert effective_params(m) == 128
+        assert fmt_bpw(m.payload_bytes, effective_params(m)) == "5.00 bpw"
+    }
+}
+
+test "swar audit kernel detects exact NaN Inf and all-zero tensors across BF16 F16 F32 FP8" {
+    // BF16: 1.0 (0x3F80), +Inf (0x7F80), NaN (0x7FC1), -0.0 (0x8000) -> 1 NaN, 1 Inf, nonzero=true
+    let bf16: [u8] = [0x80u8, 0x3Fu8, 0x80u8, 0x7Fu8, 0xC1u8, 0x7Fu8, 0x00u8, 0x80u8]
+    let s1 = scan_float_buffer(.BF16, bf16)
+    assert s1.nan_count == 1
+    assert s1.inf_count == 1
+    assert s1.any_nonzero
+
+    // BF16 all-zero (+0.0 and -0.0): 0 NaN, 0 Inf, any_nonzero=false
+    let bf16_z: [u8] = [0x00u8, 0x00u8, 0x00u8, 0x80u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8]
+    let s2 = scan_float_buffer(.BF16, bf16_z)
+    assert s2.nan_count == 0
+    assert s2.inf_count == 0
+    assert !s2.any_nonzero
+
+    // F16: 1.0 (0x3C00), -Inf (0xFC00), NaN (0x7E00), 2.0 (0x4000)
+    let f16: [u8] = [0x00u8, 0x3Cu8, 0x00u8, 0xFCu8, 0x00u8, 0x7Eu8, 0x00u8, 0x40u8]
+    let s3 = scan_float_buffer(.F16, f16)
+    assert s3.nan_count == 1
+    assert s3.inf_count == 1
+    assert s3.any_nonzero
+
+    // F32: 1.0 (0x3F800000), NaN (0x7FC00001)
+    let f32: [u8] = [0x00u8, 0x00u8, 0x80u8, 0x3Fu8, 0x01u8, 0x00u8, 0xC0u8, 0x7Fu8]
+    let s4 = scan_float_buffer(.F32, f32)
+    assert s4.nan_count == 1
+    assert s4.inf_count == 0
+    assert s4.any_nonzero
+
+    // FP8 E4M3: normal 0x38, NaN 0x7F, -NaN 0xFF
+    let fp8: [u8] = [0x38u8, 0x7Fu8, 0xFFu8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8]
+    let s5 = scan_float_buffer(.F8E4M3, fp8)
+    assert s5.nan_count == 2
+    assert s5.inf_count == 0
+    assert s5.any_nonzero
+}
+
+test "cli audit and scan run deterministically under MemFs and Tasks" {
+    let hdr = "{\"good\":{\"dtype\":\"BF16\",\"shape\":[4],\"data_offsets\":[0,8]},\"dead\":{\"dtype\":\"BF16\",\"shape\":[4],\"data_offsets\":[8,16]},\"bad\":{\"dtype\":\"BF16\",\"shape\":[4],\"data_offsets\":[16,24]}}"
+    let b = std.bytes.Bytes.new()
+    push_u64_le(mut b, hdr.len())
+    b.push_str(hdr)
+    // good: 4x 1.0 BF16 (0x3F80)
+    for _ in 0..4 { b.push_byte(0x80u8); b.push_byte(0x3Fu8) }
+    // dead: 4x 0.0 BF16
+    for _ in 0..8 { b.push_byte(0u8) }
+    // bad: 1x NaN (0x7FC1) + 1x Inf (0x7F80) + 2x 1.0
+    b.push_byte(0xC1u8); b.push_byte(0x7Fu8)
+    b.push_byte(0x80u8); b.push_byte(0x7Fu8)
+    b.push_byte(0x80u8); b.push_byte(0x3Fu8)
+    b.push_byte(0x80u8); b.push_byte(0x3Fu8)
+    let raw = std.bytes.Bytes.into_vec(move b)
+
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.tasks.PoolTasks } {
+        std.sys.Fs.make_dir_all("/cache/m1")?
+        std.sys.Fs.write("/cache/m1/weights.safetensors", raw)?
+        let code = run_audit_cli(["audit", "/cache/m1/weights.safetensors", "--json"])
+        assert code == 2u8
+        let out = std.sys.Stdio.Capture.stdout_text()?
+        assert out.contains("\"total_nans\": 1")
+        assert out.contains("\"total_infs\": 1")
+        assert out.contains("\"zero_tensors\": 1")
+
+        let sc = run_scan_cli(["scan", "/cache", "--json"])
+        assert sc == 0u8
+        let sout = std.sys.Stdio.Capture.stdout_text()?
+        assert sout.contains("weights.safetensors")
+    }
+}
+
+test "property: parsers never crash on arbitrary fuzzed bytes" (seed: u64, mut random: std.Tape) {
+    let _ = seed
+    let n = random.pick(96)
+    let buf: Vec<u8> = []
+    for _ in 0..n {
+        buf.push(random.pick(256).to_u8())
+    }
+    let _ = try parse_gguf_bytes("fuzz.gguf", n, buf.view_of())
+    let _ = try parse_safetensors_header("fuzz.safetensors", n + 8, buf.view_of())
+    assert true
+}

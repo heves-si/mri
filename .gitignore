@@ -1,0 +1,4 @@
+/mri
+.blood/
+*.db
+.DS_Store

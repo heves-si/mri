@@ -1,0 +1,100 @@
+/// Parallel recursive weight scanner (`mri scan <dir>`).
+/// Walks a directory tree (e.g. `~/.cache/huggingface/hub` or checkpoint folders) and inspects
+/// every `.gguf` and `.safetensors` file concurrently across all CPU cores via `std.tasks.par_map_dynamic`.
+namespace mri
+
+pub struct ScanRow {
+    pub path: str
+    pub format: str
+    pub architecture: str
+    pub file_bytes: u64
+    pub params: u64
+    pub bpw: str
+    pub tensors: u64
+    pub ok: bool
+}
+
+priv fn collect_weight_paths(dir: str, depth: u64, mut out: Vec<str>) needs { std.sys.Fs } {
+    if depth > 12 {
+        return
+    }
+    let entries = std.sys.Fs.list(dir) catch { std.sys.IoError { .. } => return }
+    for i in 0..entries.len() {
+        let e = entries[i]
+        let name = e.name
+        if name == ".git" || name == "blobs" || name == ".no_exist" {
+            continue
+        }
+        let full = "$dir/$name"
+        if e.kind == .Dir {
+            collect_weight_paths(full, depth + 1, mut out)
+        } else if str_ends_with(name, ".safetensors") || str_ends_with(name, ".gguf") {
+            out.push(full)
+        }
+    }
+}
+
+pub fn scan_directory(root: str) -> Vec<ScanRow> needs { std.sys.Fs, std.tasks.Tasks } {
+    let clean_root = trim_trailing_slash(root)
+    let paths: Vec<str> = []
+    collect_weight_paths(clean_root, 0, mut paths)
+    paths.sort()
+
+    std.tasks.par_map_dynamic(paths, 1) { p =>
+        try {
+            let m = inspect_single_file(p)?
+            let eff = effective_params(m)
+            ScanRow {
+                path: p.clone(),
+                format: m.format,
+                architecture: m.architecture,
+                file_bytes: m.file_bytes,
+                params: eff,
+                bpw: fmt_bpw(m.payload_bytes, eff),
+                tensors: m.tensors.len(),
+                ok: m.issues.is_empty(),
+            }
+        } catch {
+            std.sys.IoError { .. } | ParseErr.TooShort | ParseErr.BadMagic | ParseErr.UnsupportedVersion | ParseErr.HeaderTooLarge | ParseErr.MalformedJson | ParseErr.InvalidTensor | ParseErr.BoundsExceeded | ParseErr.UnsupportedValueType | ParseErr.NoWeightsFound => ScanRow {
+                path: p.clone(),
+                format: "error",
+                architecture: "unreadable",
+                file_bytes: 0,
+                params: 0,
+                bpw: "0.00 bpw",
+                tensors: 0,
+                ok: false,
+            },
+        }
+    }
+}
+
+pub fn format_scan_text(root: str, rows: [ScanRow]) -> str {
+    let out = std.bytes.Bytes.new()
+    let total_bytes: u64 = 0
+    let ok_count: u64 = 0
+    for i in 0..rows.len() {
+        total_bytes += rows[i].file_bytes
+        if rows[i].ok { ok_count += 1 }
+    }
+    out.push_str("mri scan — $root (${rows.len()} weight files, ${fmt_bytes(total_bytes)} total, $ok_count/${rows.len()} OK)\n\n")
+    for i in 0..rows.len() {
+        let r = rows[i]
+        let st = if r.ok { "OK  " } else { "FAIL" }
+        out.push_str("  $st ${pad_right(fmt_bytes(r.file_bytes), 11)} ${pad_right(fmt_params(r.params), 8)} ${pad_right(r.bpw, 10)} ${pad_right(r.architecture, 22)} ${r.path}\n")
+    }
+    out.to_str() ?? ""
+}
+
+pub fn format_scan_json(rows: [ScanRow]) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_str("[\n")
+    for i in 0..rows.len() {
+        let r = rows[i]
+        let comma = if i + 1 < rows.len() { "," } else { "" }
+        let oks = if r.ok { "true" } else { "false" }
+        out.push_str("  {\"path\": \"${json_escape(r.path)}\", \"format\": \"${json_escape(r.format)}\", \"architecture\": \"${json_escape(r.architecture)}\", \"file_bytes\": ${r.file_bytes}, \"params\": ${r.params}, \"bpw\": \"${r.bpw}\", \"tensors\": ${r.tensors}, \"ok\": $oks}$comma\n")
+    }
+    out.push_str("]\n")
+    out.to_str() ?? "[]"
+}

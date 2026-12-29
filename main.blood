@@ -1,0 +1,429 @@
+/// `mri` — Zero-dependency native GGUF, Safetensors & LoRA inspector, integrity verifier,
+/// metadata browser, structural diff tool, and GQA KV-cache VRAM calculator in pure Blood.
+namespace mri
+
+pub fn effective_params(m: ModelSummary) -> u64 {
+    if m.quant_bits == 0 || m.quant_bits >= 32 || (32 % m.quant_bits) != 0 {
+        return m.total_params
+    }
+    let pack = 32 / m.quant_bits
+    let total: u64 = 0
+    for idx in 0..m.tensors.len() {
+        let t = m.tensors[idx]
+        if str_ends_with(t.name, ".scales") || str_ends_with(t.name, ".biases") {
+            continue
+        }
+        if t.dtype == "U32" {
+            total += t.num_params * pack
+        } else {
+            total += t.num_params
+        }
+    }
+    total
+}
+
+pub fn format_inspect_text(m: ModelSummary, show_tensors: bool, tensor_limit: u64, filter: str) -> str {
+    let eff_params = effective_params(m)
+    let out = std.bytes.Bytes.new()
+    out.push_str("mri — ${m.path}\n")
+    out.push_str("  Format       : ${m.format}\n")
+    if !m.model_name.is_empty() {
+        out.push_str("  Name         : ${m.model_name}\n")
+    }
+    out.push_str("  Architecture : ${m.architecture}")
+    if m.num_layers > 0 {
+        let hd = if m.head_dim > 0 { m.head_dim } else if m.num_heads > 0 { m.hidden_size / m.num_heads } else { 0 }
+        out.push_str(" (${m.num_layers} layers, hidden=${m.hidden_size}, heads=${m.num_heads}/${m.num_kv_heads} kv")
+        if hd > 0 {
+            out.push_str(", head_dim=$hd")
+        }
+        out.push_byte(')')
+    }
+    out.push_byte('\n')
+    if m.context_length > 0 {
+        out.push_str("  Max Context  : ${m.context_length} tokens\n")
+    }
+    out.push_str("  File Size    : ${fmt_bytes(m.file_bytes)} (header ${fmt_bytes(m.header_bytes)}, payload ${fmt_bytes(m.payload_bytes)}, ${fmt_bpw(m.payload_bytes, eff_params)})\n")
+    if eff_params != m.total_params {
+        out.push_str("  Parameters   : ${fmt_params(eff_params)} (${eff_params} unpacked ${m.quant_bits}-bit; ${fmt_params(m.total_params)} stored) across ${m.tensors.len()} tensors\n")
+    } else {
+        out.push_str("  Parameters   : ${fmt_params(m.total_params)} (${m.total_params}) across ${m.tensors.len()} tensors\n")
+    }
+
+    out.push_str("\nDtype Breakdown:\n")
+    let dkeys: Vec<str> = []
+    m.dtype_counts.for_each { k, _ => dkeys.push(k.clone()) }
+    dkeys.sort()
+    for idx in 0..dkeys.len() {
+        let dk = dkeys[idx]
+        let cnt = m.dtype_counts.lookup(dk) ?? 0
+        let bs = m.dtype_bytes.lookup(dk) ?? 0
+        let cstr = "$cnt tensors"
+        out.push_str("  ${pad_right(dk, 10)} : ${pad_right(cstr, 14)} ${fmt_bytes(bs)}\n")
+    }
+
+    if m.issues.is_empty() {
+        out.push_str("\nIntegrity    : OK (offsets, alignment, overlaps & byte lengths verified)\n")
+    } else {
+        out.push_str("\nIntegrity    : FAILED (${m.issues.len()} issues)\n")
+        for idx in 0..m.issues.len() {
+            out.push_str("  ! ${m.issues[idx]}\n")
+        }
+    }
+
+    if show_tensors {
+        out.push_str("\nTensors")
+        if !filter.is_empty() {
+            out.push_str(" (filter: `$filter`)")
+        }
+        out.push_str(":\n")
+        let match_idx: Vec<u64> = []
+        for idx in 0..m.tensors.len() {
+            if filter.is_empty() || m.tensors[idx].name.contains(filter) {
+                match_idx.push(idx)
+            }
+        }
+        match_idx.sort_by { a, b =>
+            let na = m.tensors[a].name
+            let nb = m.tensors[b].name
+            if na < nb { .Less } else if na > nb { .Greater } else { .Equal }
+        }
+        let matched = match_idx.len()
+        let show_n = if tensor_limit == 0 || matched < tensor_limit { matched } else { tensor_limit }
+        for k in 0..show_n {
+            let t = m.tensors[match_idx[k]]
+            out.push_str("  ${pad_right(t.dtype, 8)} ${pad_right(fmt_shape(t.shape.view_of()), 22)} ${pad_right(fmt_bytes(t.byte_len), 12)} ${t.name}\n")
+        }
+        if matched > show_n {
+            out.push_str("  ... (${matched - show_n} more tensors; pass --all to list every tensor)\n")
+        }
+    }
+    out.to_str() ?? ""
+}
+
+pub fn format_inspect_json(m: ModelSummary) -> str {
+    let eff_params = effective_params(m)
+    let ok_str = if m.issues.is_empty() { "true" } else { "false" }
+    let out = std.bytes.Bytes.new()
+    out.push_str("{\n")
+    out.push_str("  \"format\": \"${json_escape(m.format)}\",\n")
+    out.push_str("  \"path\": \"${json_escape(m.path)}\",\n")
+    out.push_str("  \"shard_count\": ${m.shard_count},\n")
+    out.push_str("  \"architecture\": \"${json_escape(m.architecture)}\",\n")
+    out.push_str("  \"model_name\": \"${json_escape(m.model_name)}\",\n")
+    out.push_str("  \"file_bytes\": ${m.file_bytes},\n")
+    out.push_str("  \"header_bytes\": ${m.header_bytes},\n")
+    out.push_str("  \"payload_bytes\": ${m.payload_bytes},\n")
+    out.push_str("  \"bits_per_weight\": \"${fmt_bpw(m.payload_bytes, eff_params)}\",\n")
+    out.push_str("  \"total_params\": ${eff_params},\n")
+    out.push_str("  \"stored_elements\": ${m.total_params},\n")
+    out.push_str("  \"quant_bits\": ${m.quant_bits},\n")
+    out.push_str("  \"tensor_count\": ${m.tensors.len()},\n")
+    out.push_str("  \"lora_modules\": ${m.lora_modules},\n")
+    out.push_str("  \"lora_rank\": ${m.lora_rank},\n")
+    out.push_str("  \"num_layers\": ${m.num_layers},\n")
+    out.push_str("  \"hidden_size\": ${m.hidden_size},\n")
+    out.push_str("  \"num_heads\": ${m.num_heads},\n")
+    out.push_str("  \"num_kv_heads\": ${m.num_kv_heads},\n")
+    out.push_str("  \"head_dim\": ${m.head_dim},\n")
+    out.push_str("  \"context_length\": ${m.context_length},\n")
+    out.push_str("  \"integrity_ok\": $ok_str,\n")
+    out.push_str("  \"issue_count\": ${m.issues.len()}\n")
+    out.push_str("}\n")
+    out.to_str() ?? "{}"
+}
+
+pub fn format_meta_text(m: ModelSummary, filter: str) -> str {
+    let keys: Vec<str> = []
+    m.metadata.for_each { k, _ =>
+        if filter.is_empty() || k.contains(filter) {
+            keys.push(k.clone())
+        }
+    }
+    keys.sort()
+    let out = std.bytes.Bytes.new()
+    out.push_str("Metadata — ${m.path} (${keys.len()} keys)\n")
+    for idx in 0..keys.len() {
+        let k = keys[idx]
+        let v = m.metadata.lookup(k) ?? ""
+        out.push_str("  ${pad_right(k, 38)} = $v\n")
+    }
+    out.to_str() ?? ""
+}
+
+pub fn format_meta_json(m: ModelSummary, filter: str) -> str {
+    let keys: Vec<str> = []
+    m.metadata.for_each { k, _ =>
+        if filter.is_empty() || k.contains(filter) {
+            keys.push(k.clone())
+        }
+    }
+    keys.sort()
+    let out = std.bytes.Bytes.new()
+    out.push_str("{\n")
+    for idx in 0..keys.len() {
+        let k = keys[idx]
+        let v = m.metadata.lookup(k) ?? ""
+        let comma = if idx + 1 < keys.len() { "," } else { "" }
+        out.push_str("  \"${json_escape(k)}\": \"${json_escape(v)}\"$comma\n")
+    }
+    out.push_str("}\n")
+    out.to_str() ?? "{}"
+}
+
+priv fn usage_text() -> str {
+    "mri 0.2.0 — zero-dependency GGUF, Safetensors & LoRA scanner & SWAR weight auditor in pure Blood\n\nUsage:\n  mri inspect <file|dir> [--tensors] [--all] [--filter SUBSTR] [--json]\n  mri verify  <file|dir> [--json]\n  mri audit   <file|dir> [--json]\n  mri scan    <dir> [--json]\n  mri vram    <file|dir> [--ctx N] [--batch N] [--json]\n  mri diff    <path_a> <path_b> [--all] [--json]\n  mri meta    <file|dir> [--filter SUBSTR] [--json]\n  mri --version | --help\n"
+}
+
+priv fn write_usage() needs { std.sys.Stdio } {
+    std.sys.Stdio.write_out(usage_text()) catch { std.sys.IoError { .. } => std.sys.Stdio.eprintln("mri: failed to write usage") }
+}
+
+pub fn run_cli(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    if args.is_empty() {
+        write_usage()
+        return 1u8
+    }
+    let cmd = args[0]
+    if cmd == "-h" || cmd == "--help" || cmd == "help" {
+        write_usage()
+        return 0u8
+    }
+    if cmd == "-V" || cmd == "--version" || cmd == "version" {
+        std.sys.Stdio.write_out("mri 0.2.0 (pure Blood 0.0.26, zero-unsafe, parallel SWAR)\n") catch { std.sys.IoError { .. } => std.sys.Stdio.eprintln("mri: failed to write version") }
+        return 0u8
+    }
+    if args.len() < 2 {
+        write_usage()
+        return 1u8
+    }
+
+    if cmd == "inspect" {
+        let path = args[1]
+        let show_t = false
+        let show_all = false
+        let as_json = false
+        let filter = ""
+        let i: u64 = 2
+        while i < args.len() {
+            if args[i] == "--tensors" {
+                show_t = true
+                i += 1
+            } else if args[i] == "--all" {
+                show_t = true
+                show_all = true
+                i += 1
+            } else if args[i] == "--json" {
+                as_json = true
+                i += 1
+            } else if args[i] == "--filter" && i + 1 < args.len() {
+                filter = args[i + 1].clone()
+                show_t = true
+                i += 2
+            } else {
+                i += 1
+            }
+        }
+        return try {
+            let m = inspect_any_file(path)?
+            let text = if as_json {
+                format_inspect_json(m)
+            } else {
+                format_inspect_text(m, show_t, if show_all { 0 } else { 30 }, filter)
+            }
+            std.sys.Stdio.write_out(text)?
+            if m.issues.is_empty() { 0u8 } else { 2u8 }
+        } catch {
+            e => {
+                std.sys.Stdio.eprintln("mri inspect error on `$path`")
+                let _ = e
+                1u8
+            },
+        }
+    }
+
+    if cmd == "verify" {
+        let path = args[1]
+        let as_json = false
+        for i in 2..args.len() {
+            if args[i] == "--json" { as_json = true }
+        }
+        return try {
+            let m = inspect_any_file(path)?
+            if as_json {
+                std.sys.Stdio.write_out(format_inspect_json(m))?
+                return if m.issues.is_empty() { 0u8 } else { 2u8 }
+            }
+            if m.issues.is_empty() {
+                std.sys.Stdio.write_out("OK   $path (${m.format}, ${m.tensors.len()} tensors, ${fmt_bytes(m.file_bytes)}, ${fmt_bpw(m.payload_bytes, effective_params(m))})\n")?
+                0u8
+            } else {
+                std.sys.Stdio.write_out("FAIL $path (${m.issues.len()} integrity errors)\n")?
+                for idx in 0..m.issues.len() {
+                    std.sys.Stdio.write_out("  ! ${m.issues[idx]}\n")?
+                }
+                2u8
+            }
+        } catch {
+            _ => {
+                std.sys.Stdio.eprintln("FAIL $path (unreadable or malformed header)")
+                2u8
+            },
+        }
+    }
+
+    if cmd == "vram" {
+        let path = args[1]
+        let ctx: u64 = 8192
+        let batch: u64 = 1
+        let as_json = false
+        let i: u64 = 2
+        while i < args.len() {
+            if args[i] == "--ctx" && i + 1 < args.len() {
+                ctx = args[i + 1].parse_u64() catch { std.Malformed { .. } | std.Overflow { .. } => 8192 }
+                i += 2
+            } else if args[i] == "--batch" && i + 1 < args.len() {
+                batch = args[i + 1].parse_u64() catch { std.Malformed { .. } | std.Overflow { .. } => 1 }
+                i += 2
+            } else if args[i] == "--json" {
+                as_json = true
+                i += 1
+            } else {
+                i += 1
+            }
+        }
+        return try {
+            let m = inspect_any_file(path)?
+            let est = estimate_vram(m, ctx, batch)
+            let out = if as_json { format_vram_json(m, est) } else { format_vram_report(m, est) }
+            std.sys.Stdio.write_out(out)?
+            0u8
+        } catch {
+            _ => {
+                std.sys.Stdio.eprintln("mri vram error on `$path`")
+                1u8
+            },
+        }
+    }
+
+    if cmd == "diff" {
+        if args.len() < 3 {
+            write_usage()
+            return 1u8
+        }
+        let pa = args[1]
+        let pb = args[2]
+        let show_all = false
+        let as_json = false
+        for i in 3..args.len() {
+            if args[i] == "--all" { show_all = true }
+            if args[i] == "--json" { as_json = true }
+        }
+        return try {
+            let ma = inspect_any_file(pa)?
+            let mb = inspect_any_file(pb)?
+            let d = diff_models(ma, mb)
+            let out = if as_json { format_diff_json(pa, pb, d) } else { format_diff_report(pa, pb, d, show_all) }
+            std.sys.Stdio.write_out(out)?
+            0u8
+        } catch {
+            _ => {
+                std.sys.Stdio.eprintln("mri diff error")
+                1u8
+            },
+        }
+    }
+
+    if cmd == "meta" {
+        let path = args[1]
+        let filter = ""
+        let as_json = false
+        let i: u64 = 2
+        while i < args.len() {
+            if args[i] == "--filter" && i + 1 < args.len() {
+                filter = args[i + 1].clone()
+                i += 2
+            } else if args[i] == "--json" {
+                as_json = true
+                i += 1
+            } else {
+                i += 1
+            }
+        }
+        return try {
+            let m = inspect_any_file(path)?
+            let out = if as_json { format_meta_json(m, filter) } else { format_meta_text(m, filter) }
+            std.sys.Stdio.write_out(out)?
+            0u8
+        } catch {
+            _ => {
+                std.sys.Stdio.eprintln("mri meta error on `$path`")
+                1u8
+            },
+        }
+    }
+
+    write_usage()
+    1u8
+}
+
+pub fn run_audit_cli(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } {
+    if args.len() < 2 {
+        write_usage()
+        return 1u8
+    }
+    let path = args[1]
+    let as_json = false
+    for i in 2..args.len() {
+        if args[i] == "--json" { as_json = true }
+    }
+    try {
+        let r = audit_path(path)?
+        let out = if as_json { format_audit_json(r) } else { format_audit_text(r) }
+        std.sys.Stdio.write_out(out)?
+        if r.total_nans == 0 && r.total_infs == 0 && r.zero_tensors == 0 && r.io_errors == 0 { 0u8 } else { 2u8 }
+    } catch {
+        _ => {
+            std.sys.Stdio.eprintln("mri audit error on `$path`")
+            1u8
+        },
+    }
+}
+
+pub fn run_scan_cli(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } {
+    if args.len() < 2 {
+        write_usage()
+        return 1u8
+    }
+    let path = args[1]
+    let as_json = false
+    for i in 2..args.len() {
+        if args[i] == "--json" { as_json = true }
+    }
+    try {
+        let rows = scan_directory(path)
+        let out = if as_json { format_scan_json(rows.view_of()) } else { format_scan_text(path, rows.view_of()) }
+        std.sys.Stdio.write_out(out)?
+        0u8
+    } catch {
+        _ => {
+            std.sys.Stdio.eprintln("mri scan error on `$path`")
+            1u8
+        },
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let argv = std.os.args()
+    if !argv.is_empty() && argv[0] == "audit" {
+        return provide { std.tasks.PoolTasks } {
+            run_audit_cli(argv.view_of())
+        }
+    }
+    if !argv.is_empty() && argv[0] == "scan" {
+        return provide { std.tasks.PoolTasks } {
+            run_scan_cli(argv.view_of())
+        }
+    }
+    run_cli(argv.view_of())
+}

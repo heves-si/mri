@@ -1,0 +1,156 @@
+/// Formatting, JSON escaping, path helpers, and little-endian binary readers for `mri`.
+namespace mri
+
+@derive(Copy, Eq)
+pub enum ParseErr {
+    TooShort
+    BadMagic
+    UnsupportedVersion
+    HeaderTooLarge
+    MalformedJson
+    InvalidTensor
+    BoundsExceeded
+    UnsupportedValueType
+    NoWeightsFound
+}
+
+pub fn fmt_bytes(n: u64) -> str {
+    let kb: u64 = 1024
+    let mb: u64 = 1024 * 1024
+    let gb: u64 = 1024 * 1024 * 1024
+    if n >= gb {
+        let whole = n / gb
+        let frac = ((n % gb) * 100) / gb
+        if frac < 10 { "$whole.0$frac GiB" } else { "$whole.$frac GiB" }
+    } else if n >= mb {
+        let whole = n / mb
+        let frac = ((n % mb) * 100) / mb
+        if frac < 10 { "$whole.0$frac MiB" } else { "$whole.$frac MiB" }
+    } else if n >= kb {
+        let whole = n / kb
+        let frac = ((n % kb) * 10) / kb
+        "$whole.$frac KiB"
+    } else {
+        "$n B"
+    }
+}
+
+pub fn fmt_params(n: u64) -> str {
+    let b: u64 = 1_000_000_000
+    let m: u64 = 1_000_000
+    let k: u64 = 1_000
+    if n >= b {
+        let whole = n / b
+        let frac = ((n % b) * 100) / b
+        if frac < 10 { "$whole.0${frac}B" } else { "$whole.${frac}B" }
+    } else if n >= m {
+        let whole = n / m
+        let frac = ((n % m) * 100) / m
+        if frac < 10 { "$whole.0${frac}M" } else { "$whole.${frac}M" }
+    } else if n >= k {
+        let whole = n / k
+        let frac = ((n % k) * 10) / k
+        "$whole.${frac}K"
+    } else {
+        "$n"
+    }
+}
+
+/// Formats effective bits-per-weight (`payload_bytes * 8 / total_params`) to 2 decimal places.
+pub fn fmt_bpw(payload_bytes: u64, total_params: u64) -> str {
+    if total_params == 0 {
+        return "0.00 bpw"
+    }
+    let scaled = (payload_bytes * 800) / total_params
+    let whole = scaled / 100
+    let frac = scaled % 100
+    if frac < 10 { "$whole.0$frac bpw" } else { "$whole.$frac bpw" }
+}
+
+pub fn fmt_shape(shape: [u64]) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_byte('[')
+    for idx in 0..shape.len() {
+        if idx > 0 {
+            out.push_str(", ")
+        }
+        out.push_u64(shape[idx])
+    }
+    out.push_byte(']')
+    out.to_str() ?? "[]"
+}
+
+pub fn read_u32_le(buf: [u8], at: u64) -> u32 fails { ParseErr } {
+    if at + 4 > buf.len() {
+        fail .TooShort
+    }
+    std.bytes.load_u32_le(buf, at)
+}
+
+pub fn read_u64_le(buf: [u8], at: u64) -> u64 fails { ParseErr } {
+    if at + 8 > buf.len() {
+        fail .TooShort
+    }
+    std.bytes.load_u64_le(buf, at)
+}
+
+pub fn pad_right(s: str, width: u64) -> str {
+    if s.len() >= width {
+        return s.clone()
+    }
+    let out = std.bytes.Bytes.with_capacity(width)
+    out.push_str(s)
+    for _ in s.len()..width {
+        out.push_byte(' ')
+    }
+    out.to_str() ?? s.clone()
+}
+
+pub fn json_escape(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len() + 8)
+    for idx in 0..s.len() {
+        let ch = s.byte(idx)
+        if ch == '"' {
+            out.push_str("\\\"")
+        } else if ch == '\\' {
+            out.push_str("\\\\")
+        } else if ch == '\n' {
+            out.push_str("\\n")
+        } else if ch == '\r' {
+            out.push_str("\\r")
+        } else if ch == '\t' {
+            out.push_str("\\t")
+        } else if ch >= 0x20u8 {
+            out.push_byte(ch)
+        }
+    }
+    out.to_str() ?? ""
+}
+
+pub fn trim_trailing_slash(p: str) -> str {
+    if p.len() <= 1 || (p.byte(p.len() - 1) != '/' && p.byte(p.len() - 1) != '\\') {
+        return p.clone()
+    }
+    let end = p.len()
+    while end > 1 && (p.byte(end - 1) == '/' || p.byte(end - 1) == '\\') {
+        end -= 1
+    }
+    let out = std.bytes.Bytes.with_capacity(end)
+    for idx in 0..end {
+        out.push_byte(p.byte(idx))
+    }
+    out.to_str() ?? p.clone()
+}
+
+pub fn str_ends_with(s: str, suffix: str) -> bool {
+    if suffix.len() > s.len() {
+        return false
+    }
+    let start = s.len() - suffix.len()
+    for idx in 0..suffix.len() {
+        if s.byte(start + idx) != suffix.byte(idx) {
+            return false
+        }
+    }
+    true
+}

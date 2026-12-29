@@ -1,0 +1,168 @@
+/// Structural checkpoint diff engine for comparing two `.safetensors`, `.gguf`, or HF directory checkpoints.
+namespace mri
+
+pub struct TensorChange {
+    pub name: str
+    pub kind: str
+    pub detail: str
+}
+
+pub struct ModelDiff {
+    pub added: Vec<str>
+    pub removed: Vec<str>
+    pub changed: Vec<TensorChange>
+    pub unchanged_count: u64
+    pub params_a: u64
+    pub params_b: u64
+    pub bytes_a: u64
+    pub bytes_b: u64
+}
+
+priv fn shapes_equal(a: [u64], b: [u64]) -> bool {
+    if a.len() != b.len() {
+        return false
+    }
+    for idx in 0..a.len() {
+        if a[idx] != b[idx] {
+            return false
+        }
+    }
+    true
+}
+
+pub fn diff_models(a: ModelSummary, b: ModelSummary) -> ModelDiff {
+    let idx_a: Map<str, u64> = Map.new()
+    for i in 0..a.tensors.len() {
+        idx_a.insert(a.tensors[i].name.clone(), i)
+    }
+    let idx_b: Map<str, u64> = Map.new()
+    for i in 0..b.tensors.len() {
+        idx_b.insert(b.tensors[i].name.clone(), i)
+    }
+
+    let added: Vec<str> = []
+    let removed: Vec<str> = []
+    let changed: Vec<TensorChange> = []
+    let unchanged: u64 = 0
+
+    for i in 0..a.tensors.len() {
+        let ta = a.tensors[i]
+        if idx_b.lookup(ta.name) is .Some(j) {
+            let tb = b.tensors[j]
+            let same_dtype = ta.dtype == tb.dtype
+            let same_shape = shapes_equal(ta.shape.view_of(), tb.shape.view_of())
+            if same_dtype && same_shape {
+                unchanged += 1
+            } else {
+                let kind = if !same_dtype && !same_shape {
+                    "dtype+shape"
+                } else if !same_dtype {
+                    "dtype"
+                } else {
+                    "shape"
+                }
+                let sa = fmt_shape(ta.shape.view_of())
+                let sb = fmt_shape(tb.shape.view_of())
+                changed.push(TensorChange {
+                    name: ta.name.clone(),
+                    kind,
+                    detail: "${ta.dtype} $sa -> ${tb.dtype} $sb",
+                })
+            }
+        } else {
+            removed.push(ta.name.clone())
+        }
+    }
+
+    for j in 0..b.tensors.len() {
+        let tb = b.tensors[j]
+        if !idx_a.contains(tb.name) {
+            added.push(tb.name.clone())
+        }
+    }
+
+    ModelDiff {
+        added: move added,
+        removed: move removed,
+        changed: move changed,
+        unchanged_count: unchanged,
+        params_a: a.total_params,
+        params_b: b.total_params,
+        bytes_a: a.file_bytes,
+        bytes_b: b.file_bytes,
+    }
+}
+
+pub fn format_diff_report(path_a: str, path_b: str, d: ModelDiff, show_all: bool) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_str("Checkpoint Diff\n")
+    out.push_str("  A: $path_a (${fmt_params(d.params_a)} params, ${fmt_bytes(d.bytes_a)})\n")
+    out.push_str("  B: $path_b (${fmt_params(d.params_b)} params, ${fmt_bytes(d.bytes_b)})\n")
+    out.push_str("  Unchanged: ${d.unchanged_count} | Added: ${d.added.len()} | Removed: ${d.removed.len()} | Changed: ${d.changed.len()}\n")
+    let limit_show: u64 = if show_all { 1_000_000 } else { 20 }
+    if !d.added.is_empty() {
+        out.push_str("\nAdded tensors:\n")
+        let n = if d.added.len() < limit_show { d.added.len() } else { limit_show }
+        for idx in 0..n {
+            out.push_str("  + ${d.added[idx]}\n")
+        }
+        if d.added.len() > limit_show {
+            out.push_str("  ... and ${d.added.len() - limit_show} more (pass --all)\n")
+        }
+    }
+    if !d.removed.is_empty() {
+        out.push_str("\nRemoved tensors:\n")
+        let n = if d.removed.len() < limit_show { d.removed.len() } else { limit_show }
+        for idx in 0..n {
+            out.push_str("  - ${d.removed[idx]}\n")
+        }
+        if d.removed.len() > limit_show {
+            out.push_str("  ... and ${d.removed.len() - limit_show} more (pass --all)\n")
+        }
+    }
+    if !d.changed.is_empty() {
+        out.push_str("\nChanged tensors:\n")
+        let n = if d.changed.len() < limit_show { d.changed.len() } else { limit_show }
+        for idx in 0..n {
+            let ch = d.changed[idx]
+            out.push_str("  ~ ${ch.name} [${ch.kind}]: ${ch.detail}\n")
+        }
+        if d.changed.len() > limit_show {
+            out.push_str("  ... and ${d.changed.len() - limit_show} more (pass --all)\n")
+        }
+    }
+    out.to_str() ?? ""
+}
+
+pub fn format_diff_json(path_a: str, path_b: str, d: ModelDiff) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_str("{\n")
+    out.push_str("  \"path_a\": \"${json_escape(path_a)}\",\n")
+    out.push_str("  \"path_b\": \"${json_escape(path_b)}\",\n")
+    out.push_str("  \"params_a\": ${d.params_a},\n")
+    out.push_str("  \"params_b\": ${d.params_b},\n")
+    out.push_str("  \"bytes_a\": ${d.bytes_a},\n")
+    out.push_str("  \"bytes_b\": ${d.bytes_b},\n")
+    out.push_str("  \"unchanged_count\": ${d.unchanged_count},\n")
+    out.push_str("  \"added_count\": ${d.added.len()},\n")
+    out.push_str("  \"removed_count\": ${d.removed.len()},\n")
+    out.push_str("  \"changed_count\": ${d.changed.len()},\n")
+    out.push_str("  \"added\": [")
+    for idx in 0..d.added.len() {
+        if idx > 0 { out.push_str(", ") }
+        out.push_str("\"${json_escape(d.added[idx])}\"")
+    }
+    out.push_str("],\n  \"removed\": [")
+    for idx in 0..d.removed.len() {
+        if idx > 0 { out.push_str(", ") }
+        out.push_str("\"${json_escape(d.removed[idx])}\"")
+    }
+    out.push_str("],\n  \"changed\": [")
+    for idx in 0..d.changed.len() {
+        if idx > 0 { out.push_str(", ") }
+        let ch = d.changed[idx]
+        out.push_str("{\"name\": \"${json_escape(ch.name)}\", \"kind\": \"${ch.kind}\", \"detail\": \"${json_escape(ch.detail)}\"}")
+    }
+    out.push_str("]\n}\n")
+    out.to_str() ?? "{}"
+}
