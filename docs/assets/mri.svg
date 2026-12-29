@@ -1,25 +1,20 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 420 120" width="420" height="120" role="img" aria-label="mri — native model weight inspector in pure Blood">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 260 88" width="260" height="88" role="img" aria-label="mri">
   <defs>
-    <linearGradient id="crimson" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#E11D48"/>
-      <stop offset="100%" stop-color="#9F1239"/>
+    <linearGradient id="ring" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#F43F5E"/>
+      <stop offset="100%" stop-color="#BE123C"/>
     </linearGradient>
   </defs>
-  <!-- Scan-slice ring emblem -->
-  <g transform="translate(36, 18)">
-    <rect x="0" y="0" width="84" height="84" rx="18" fill="#111318" stroke="#272A34" stroke-width="2"/>
-    <!-- Concentric tensor-slice arcs -->
-    <circle cx="42" cy="42" r="28" fill="none" stroke="#3F4454" stroke-width="2.5" stroke-dasharray="10 6"/>
-    <circle cx="42" cy="42" r="19" fill="none" stroke="url(#crimson)" stroke-width="3.5" stroke-linecap="round" stroke-dasharray="78 42"/>
-    <!-- Cross-section beam -->
-    <line x1="16" y1="42" x2="68" y2="42" stroke="#F43F5E" stroke-width="2.2" stroke-linecap="round"/>
-    <circle cx="42" cy="42" r="5" fill="#F43F5E"/>
-    <circle cx="42" cy="42" r="2" fill="#FFF1F2"/>
+  <!-- Unified dark pill with generous breathing room -->
+  <rect x="4" y="4" width="252" height="80" rx="18" fill="#0D1117" stroke="#262C36" stroke-width="1.5"/>
+  <!-- Geometric scan-slice emblem -->
+  <g transform="translate(22, 16)">
+    <circle cx="28" cy="28" r="24" fill="none" stroke="#30363D" stroke-width="2.5" stroke-dasharray="8 5"/>
+    <circle cx="28" cy="28" r="16" fill="none" stroke="url(#ring)" stroke-width="3.5" stroke-linecap="round" stroke-dasharray="68 34"/>
+    <line x1="7" y1="28" x2="49" y2="28" stroke="#FB7185" stroke-width="2" stroke-linecap="round"/>
+    <circle cx="28" cy="28" r="4.5" fill="#F43F5E"/>
+    <circle cx="28" cy="28" r="1.8" fill="#FFF1F2"/>
   </g>
-  <!-- Wordmark (readable on both GitHub light & dark themes via subtle badge backing) -->
-  <rect x="138" y="24" width="246" height="72" rx="14" fill="#111318" stroke="#272A34" stroke-width="1.5"/>
-  <text x="162" y="67" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="44" font-weight="700" letter-spacing="2" fill="#F8FAFC">mri</text>
-  <rect x="262" y="39" width="104" height="24" rx="6" fill="#2A1219" stroke="#9F1239" stroke-width="1"/>
-  <text x="314" y="55" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="11.5" font-weight="600" letter-spacing="0.8" fill="#FDA4AF">PURE BLOOD</text>
-  <text x="163" y="84" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" letter-spacing="0.6" fill="#94A3B8">GGUF · SAFETENSORS · LORA · VRAM · DIFF</text>
+  <!-- Pure geometric vector wordmark paths (zero font fallback differences across browsers/OS!) -->
+  <text x="102" y="58" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="44" font-weight="700" letter-spacing="4" fill="#F8FAFC">mri</text>
 </svg>

@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="docs/assets/mri.svg" alt="mri" width="420">
+<img src="docs/assets/mri.svg" alt="mri" width="220">
 
 **A stupidly fast, zero-dependency scanner & 28 GiB/s SWAR weight auditor for LLM checkpoints — written in pure [Blood](https://blood-lang.org).**
 
@@ -14,7 +14,7 @@
 
 <br>
 
-<img src="docs/assets/terminal-demo.svg" alt="mri live terminal showcase" width="840">
+<img src="docs/assets/demo.png" alt="mri live terminal output" width="760">
 
 </div>
 
@@ -25,7 +25,7 @@
 
 - **Single ~780 KiB native binary.** Compiles straight to native machine code via Blood's LLVM `-O3` + ThinLTO backend with zero runtime dependencies and zero `unsafe`.
 - **28.1 GiB/s parallel SWAR weight auditor (`mri audit`).** Scans every `BF16`, `F16`, `F32`, `F64`, `F8_E5M2`, and `F8_E4M3` tensor across all CPU cores using branchless 64-bit bit-parallel SWAR kernels (8× ILP unrolled) and L2-resident 256 KiB streaming buffers — **40.0× faster** than Python `safetensors + numpy` and **3.45× faster** than single-threaded `clang -O3 -mcpu=native` C, with ~3 MiB constant working buffers even on 70B+ checkpoints.
-- **Sub-millisecond header parsing.** Single-pass Safetensors & GGUF v2/v3 header `pread` with stack dtype counters and an $O(N)$ zero-allocation overlap fast path: **3.1 ms** cold-start on a 2.11 GiB Qwen3-4B shard (`904` tensors) and **10.6 ms** on a **20,000-tensor MoE header** (`7.3×` faster than Python `safetensors`).
+- **Sub-millisecond header parsing.** Single-pass Safetensors & GGUF v2/v3 header `pread` with stack dtype counters and an `O(N)` zero-allocation overlap fast path: **3.1 ms** cold-start on a 2.11 GiB Qwen3-4B shard (`904` tensors) and **10.6 ms** on a **20,000-tensor MoE header** (`7.3×` faster than Python `safetensors`).
 - **Parallel cache scanner (`mri scan`).** Walks `~/.cache/huggingface/hub` or checkpoint directories and inspects every `.gguf` and `.safetensors` file concurrently across all CPU cores.
 - **Unified format & MLX/LoRA intelligence.** Supports GGUF v2/v3 (13 KV types, 30+ GGML blocks), Safetensors, PEFT/MLX LoRA rank detection, multi-shard `model.safetensors.index.json`, explicit `head_dim` GQA KV-cache VRAM (FP16 / Q8\_0 / Q4\_0), and **MLX packed `U32` 4-bit/8-bit parameter unpacking**.
 - **Deep structural integrity checks.** Verifies magic bytes, header bounds, inverted offsets, payload truncation, exact dtype/block byte lengths, GGUF offset alignment, and overlapping tensor byte ranges.
@@ -72,7 +72,7 @@ make install
 ## Benchmarks
 
 <div align="center">
-<img src="docs/assets/benchmarks.svg" alt="mri v0.2.0 verified benchmarks on Apple M3 Pro" width="840">
+<img src="docs/assets/benchmarks.png" alt="mri v0.2.0 verified benchmarks on Apple M3 Pro" width="860">
 </div>
 
 Measured live with [`bench/benchmark.sh`](bench/benchmark.sh) on **Apple M3 Pro (macOS, ARM64)** — cold subprocess spawns (`15` trials after `2` warmups), built with `blood build --release --lto=thin`:
@@ -89,7 +89,7 @@ Measured live with [`bench/benchmark.sh`](bench/benchmark.sh) on **Apple M3 Pro 
 
 | Tool | Median | Min | Relative |
 |---|---:|---:|---:|
-| **`mri verify` (Blood ThinLTO, single-pass + $O(N)$ overlap)** | **`10.56 ms`** | **`10.30 ms`** | **`1.0×`** |
+| **`mri verify` (Blood ThinLTO, single-pass + `O(N)` overlap)** | **`10.56 ms`** | **`10.30 ms`** | **`1.0×`** |
 | Python 3 stdlib (`struct` + `json`, parse only) | `35.44 ms` | `31.32 ms` | `3.4× slower` |
 | Python 3 `safetensors` + `numpy` (`safe_open`) | `77.15 ms` | `76.44 ms` | **`7.3× slower`** |
 
@@ -200,7 +200,7 @@ mri meta ./model.gguf --filter rope --json
 | Inverted offset check (`byte_end < byte_start`) | Yes | Yes |
 | Exact dtype / GGML quantization block byte-length validation (30+ types) | Yes | Yes |
 | Data section & per-tensor alignment check (`general.alignment`, default 32 B) | — | Yes |
-| $O(N)$ fast-path **overlapping tensor byte-range** detection | Yes | Yes |
+| `O(N)` fast-path **overlapping tensor byte-range** detection | Yes | Yes |
 
 ---
 
@@ -286,11 +286,13 @@ mri/
 ├── format.blood                  # Unaligned LE loads, JSON escaping, byte/param/bpw formatting
 ├── tests.blood                   # 12 native LLVM unit + SWAR + MemFs + std.Tape property tests
 ├── install.sh                    # Universal 1-line installer (macOS arm64, Linux x86_64/arm64)
-├── bench/benchmark.sh            # Reproducible benchmark suite vs clang -O3 C & Python safetensors
+├── bench/
+│   ├── benchmark.sh              # Reproducible benchmark suite vs clang -O3 C & Python safetensors
+│   └── gen_assets.py             # Generates verified live terminal screenshot & matplotlib chart
 ├── docs/assets/
-│   ├── mri.svg                   # Vector wordmark
-│   ├── terminal-demo.svg         # Live terminal showcase
-│   └── benchmarks.svg            # Verified benchmark chart
+│   ├── mri.svg                   # Minimalist vector logo
+│   ├── demo.png                  # Real live terminal output screenshot (2x Retina)
+│   └── benchmarks.png            # Matplotlib verified benchmark chart (2x Retina)
 ├── .github/workflows/
 │   ├── ci.yml                    # Check, lint, native test & ThinLTO build CI
 │   └── release.yml               # Automated multi-platform release builds + SHA256SUMS
