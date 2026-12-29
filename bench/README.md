@@ -33,6 +33,30 @@ For a running Python process, Hugging Face's [own pytest-benchmark suite](https:
 | GPT-2 | 1.09 ms | 127.53 ms | 98.10 ms |
 | LoRA | 4.45 ms | 32.16 ms | 31.64 ms |
 
+## Native CLI and weight audit timings
+
+[Raw wall times in milliseconds](results/native-m3-pro.csv) from [MRI a7fb4d1](https://github.com/heves-si/mri/commit/a7fb4d191e89eae0e0c7741a62311ac3446e0b8f) on the same M3 Pro. Hyperfine 2.0.0 ran each command in a fresh process with five warmups, a warm filesystem cache and output discarded.
+
+| Operation | Median | 95th percentile | Data examined |
+| --- | ---: | ---: | --- |
+| MRI list all tensors | 2.50 ms | 3.01 ms | Qwen3 header |
+| [stprobe 0.2.3](https://github.com/Xyc2016/stprobe/releases/tag/v0.2.3) list all tensors | 4.55 ms | 5.06 ms | Qwen3 header |
+| MRI partial audit | 11.64 ms | 23.69 ms | 251,784,192 BF16 bytes, 20.2 GiB/s |
+| MRI full audit | 17.40 ms | 21.99 ms | 548,090,880 F32 bytes, 29.3 GiB/s |
+
+Both native tools listed all 904 tensors in the standalone [MLX Qwen3-4B 4-bit file](https://huggingface.co/mlx-community/Qwen3-4B-Instruct-2507-4bit/tree/50d427756c6b1b2fe0c0a10f67fbda1fc8e82c1b). Names, shapes, dtypes, element counts and byte counts agreed. Text formatting differs. We ran 50 trials in each order and pooled the 100 samples per tool.
+
+Each audit ran 50 times. Qwen3 has 651 BF16 tensors and 253 packed U32 tensors. MRI skipped the 2,011,136,000 packed bytes. The full audit used the zero-filled GPT-2 fixture from Hugging Face's CPU benchmark above. Throughput divides scanned bytes by median wall time. Disk speed, weight values and tensor layout can change the result.
+
+To repeat, use the standalone Qwen3 file as `model.safetensors` in a directory without a sibling config. Use the same `create_gpt2(12)` and `save_file` calls as [benchmark.sh](benchmark.sh) for `gpt2.safetensors`. Place both binaries in that directory.
+
+```sh
+hyperfine --shell=none --warmup 5 --runs 50 './mri inspect model.safetensors --all' './stprobe model.safetensors'
+hyperfine --shell=none --warmup 5 --runs 50 './stprobe model.safetensors' './mri inspect model.safetensors --all'
+hyperfine --shell=none --warmup 5 --runs 50 './mri audit model.safetensors --json'
+hyperfine --shell=none --warmup 5 --runs 50 './mri audit gpt2.safetensors --allow-zero --require-full --json'
+```
+
 ## Reproduce
 
 From the MRI repository, install [Hyperfine](https://github.com/sharkdp/hyperfine) and have CMake, a C++ compiler, Python 3.12 and the [pinned Blood compiler](../CONTRIBUTING.md) on PATH. The full run downloads source trees, PyTorch and a checksum-verified 19 MB checkpoint. Allow several GB of temporary space.

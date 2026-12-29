@@ -1,7 +1,24 @@
-# MRI
+<div align="center">
+
+<img src="docs/assets/logo.svg" alt="mri" width="220">
+
+**A zero-dependency scanner and weight auditor for LLM checkpoints, written in pure [Blood](https://blood-lang.org).**
 
 [![CI](https://github.com/heves-si/mri/actions/workflows/ci.yml/badge.svg)](https://github.com/heves-si/mri/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/github/v/release/heves-si/mri)](https://github.com/heves-si/mri/releases)
+[![Release](https://img.shields.io/github/v/release/heves-si/mri?color=e11d48)](https://github.com/heves-si/mri/releases)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+[![Blood 0.0.26](https://img.shields.io/badge/blood-0.0.26-9f1239.svg)](.blood-version)
+[![Zero Unsafe](https://img.shields.io/badge/unsafe-0-10b981.svg)](CONTRIBUTING.md)
+
+[Install](#install) · [Verify](#check-a-download) · [Inspect & diff](#find-a-tensor-or-compare-revisions) · [Audit](#check-for-bad-training-values) · [VRAM](#estimate-gpu-memory) · [Benchmarks](bench/README.md)
+
+[**2.50 ms** to list 904 Qwen3 tensors · **29.3 GiB/s** auditing the GPT-2 test fixture](bench/README.md#native-cli-and-weight-audit-timings) on Apple M3 Pro
+
+<br>
+
+<img src="docs/assets/screenshot.jpg" alt="mri live terminal screenshot on macOS" width="800">
+
+</div>
 
 Check a GGUF or Safetensors checkpoint before you load it. MRI reads the header to list tensors, spot truncated downloads and compare model revisions. Run an audit when you also need to check the floating-point values.
 
