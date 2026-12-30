@@ -1,16 +1,16 @@
 <div align="center">
 
-<img src="docs/assets/logo.svg" alt="mri" width="220">
+<img src="docs/assets/logo.svg" alt="mri" width="230">
 
 **Zero-dependency checkpoint inspector and weight auditor for GGUF and Safetensors, written in pure [Blood](https://blood-lang.org).**
 
-[![CI](https://github.com/heves-si/mri/actions/workflows/ci.yml/badge.svg)](https://github.com/heves-si/mri/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/github/v/release/heves-si/mri?color=e11d48)](https://github.com/heves-si/mri/releases)
-[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
-[![Blood 0.0.26](https://img.shields.io/badge/blood-0.0.26-9f1239.svg)](.blood-version)
-[![Zero Unsafe](https://img.shields.io/badge/unsafe-0-10b981.svg)](CONTRIBUTING.md)
+[![CI](https://img.shields.io/github/actions/workflow/status/heves-si/mri/ci.yml?branch=main&style=flat-square&label=CI&labelColor=090909&color=dc1f3a)](https://github.com/heves-si/mri/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/heves-si/mri?style=flat-square&label=release&labelColor=090909&color=dc1f3a)](https://github.com/heves-si/mri/releases)
+[![Blood 0.0.26](https://img.shields.io/badge/blood-v0.0.26-dc1f3a?style=flat-square&labelColor=090909)](.blood-version)
+[![Zero Unsafe](https://img.shields.io/badge/unsafe-0-131211?style=flat-square&labelColor=090909)](CONTRIBUTING.md)
+[![License: MIT](https://img.shields.io/badge/license-MIT-131211?style=flat-square&labelColor=090909)](LICENSE)
 
-[Install](#install) · [Benchmarks](#benchmarks) · [Verify](#verify-and-scan) · [Inspect](#inspect-and-diff) · [Audit](#audit-weights) · [VRAM](#estimate-vram) · [CI](#scripts-and-ci)
+[Blood](https://blood-lang.org) · [Blood Repos](https://bloodrepos.dev) · [Install](#install) · [Benchmarks](#benchmarks) · [Verify](#verify-and-scan) · [Inspect](#inspect-and-diff) · [Audit](#audit-weights) · [VRAM](#estimate-vram)
 
 [**1.91 ms** Qwen3-4B Safetensors · **2.6 ms** Qwen2.5 GGUF (151k vocab) · **6.6 ms** 20k-tensor MoE · **41.0 GiB/s** float & GGUF quant audit](bench/README.md#head-to-head-against-native-tools)
 
