@@ -9,6 +9,7 @@
 [![Blood 0.0.26](https://img.shields.io/badge/blood-v0.0.26-dc1f3a?style=flat-square&labelColor=090909)](.blood-version)
 [![Zero Unsafe](https://img.shields.io/badge/unsafe-0-131211?style=flat-square&labelColor=090909)](CONTRIBUTING.md)
 [![License: MIT](https://img.shields.io/badge/license-MIT-131211?style=flat-square&labelColor=090909)](LICENSE)
+[![BloodPkg](https://bloodpkg.org/badge/heves-si/mri.svg)](https://bloodpkg.org/pkg/heves-si/mri/)
 
 [Website](https://heves.si/mri) · [Blood](https://blood-lang.org) · [Blood Repos](https://bloodrepos.dev) · [Install](#install) · [Benchmarks](#benchmarks) · [Verify](#verify-and-scan) · [Inspect](#inspect-and-diff) · [Audit](#audit-weights) · [VRAM](#estimate-vram)
 
