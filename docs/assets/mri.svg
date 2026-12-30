@@ -1,26 +1,10 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="-12 -12 380 164" width="240" height="104" role="img" aria-label="mri">
-  <title>mri</title>
-  <defs>
-    <filter id="ink" x="-6%" y="-8%" width="112%" height="116%" color-interpolation-filters="sRGB">
-      <feTurbulence type="fractalNoise" baseFrequency="0.015 0.022" numOctaves="2" seed="3" result="n"/>
-      <feDisplacementMap in="SourceGraphic" in2="n" scale="3.4" xChannelSelector="R" yChannelSelector="G"/>
-    </filter>
-    <mask id="drop-slice">
-      <rect x="-20" y="-20" width="140" height="180" fill="#ffffff"/>
-      <rect x="-4" y="76" width="104" height="7" fill="#000000"/>
-    </mask>
-  </defs>
-
-  <!-- Official Blood droplet (with transparent scan slit) + condensed MRI wordmark -->
-  <g filter="url(#ink)" fill="#dc1f3a">
-    <g mask="url(#drop-slice)">
-      <path transform="translate(-112 -92) scale(0.305)" d="M494.75 307.36a20 20 0 0 1 34.5 0L648.24 510a158 158 0 1 1-272.48 0Z"/>
-    </g>
-    <!-- M -->
-    <path d="M 114 12 H 146 L 162 84 L 178 12 H 210 V 130 H 186 V 54 L 171 122 H 153 L 138 54 V 130 H 114 Z"/>
-    <!-- R -->
-    <path fill-rule="evenodd" d="M 228 12 H 274 C 294 12 305 22 305 43 V 54 C 305 68 299 77 286 81 L 308 130 H 280 L 261 85 H 254 V 130 H 228 Z M 254 33 V 65 H 269 C 276 65 279 61 279 53 V 45 C 279 37 276 33 269 33 Z"/>
-    <!-- I -->
-    <path d="M 324 12 H 352 V 130 H 324 Z"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 494 156" width="494" height="156" role="img" aria-label="MRI" fill="#e62340">
+  <title>MRI</title>
+  <g transform="translate(5 4)">
+    <path fill-rule="evenodd" d="M0 39L78 0L156 39L78 78Z M49 39L78 54L107 39L78 24Z"/>
+    <path d="M0 51L78 90L156 51V74L78 113L0 74Z M0 86L78 125L156 86V109L78 148L0 109Z"/>
   </g>
+  <path d="M190 136V20H224L251 72L278 20H311V136H281V72L260 112H242L220 72V136Z"/>
+  <path fill-rule="evenodd" d="M329 136V20H410L432 42V79L415 96L438 136H401L381 100H361V136Z M361 47V74H393L400 67V54L393 47Z"/>
+  <path d="M451 20H484V136H451Z"/>
 </svg>
