@@ -32,7 +32,7 @@ Before timing, every tool's output was checked to verify it printed every tensor
 | `moe20k.safetensors` | Synthetic 20k-tensor MoE scale | Safetensors (BF16) | 3.1 MiB | 2.4 MiB | 20,000 | Generated for scale stress |
 | `f32_512m.safetensors` | Synthetic 512 MiB clean F32 | Safetensors (F32) | 512.0 MiB | 5.3 KiB | 64 | Generated for F32 SIMD check |
 
-### Safetensors — list all tensors (60 rotated runs each; 30 for 20k MoE)
+### Safetensors: list all tensors (60 rotated runs each; 30 for 20k MoE)
 
 | Model | **mri** (Blood) | [`stprobe` 0.2.3](https://github.com/Xyc2016/stprobe/releases/tag/v0.2.3) (Rust) | `apr` 0.83.1 (Rust) |
 | --- | ---: | ---: | ---: |
@@ -43,7 +43,7 @@ Before timing, every tool's output was checked to verify it printed every tensor
 
 Commands: `mri inspect <file> --all`, `stprobe <file>`, `apr tensors --offline <file>`.
 
-### GGUF — list all tensors (60 rotated runs each)
+### GGUF: list all tensors (60 rotated runs each)
 
 | Model | **mri** (Blood) | [`gguf-tools`](https://github.com/antirez/gguf-tools/tree/fdfafbe) (C) | `gguf-inspect` (Rust) | [`gguf-parser` v0.32.1](https://github.com/gpustack/gguf-parser-go) (Go) | `gguf-analyzer` 0.1.4 (Rust) | `apr` 0.83.1 (Rust) |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -60,9 +60,9 @@ Commands: `mri inspect <file> --all`, `gguf-tools show <file>`, `gguf-inspect --
 | Model | Bytes scanned | **mri audit** | Throughput | `apr validate --offline` (Rust) | Python + PyTorch (`safe_open`) |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | `smol.safetensors` (full 100% BF16) | 269,030,016 B (256.6 MiB) | **9.51 ms** (p95 16.36, 4.6 MiB) | **26.4 GiB/s** | 186.40 ms (428.3 MiB, 19.6× slower) | 929.62 ms (548.5 MiB, 97.8× slower) |
-| `qwen.safetensors` (partial BF16) | 251,784,192 B (240.1 MiB) | **7.83 ms** (p95 10.04, 4.9 MiB) | **29.9 GiB/s** | *(exits 5 on U32 weights)* | — |
-| `qwen35.safetensors` (partial BF16+F32) | 781,510,848 B (745.3 MiB) | **17.75 ms** (p95 27.65, 5.2 MiB) | **41.0 GiB/s** | *(exits 5 on U32 weights)* | — |
-| `f32_512m.safetensors` (full 100% F32) | 536,870,912 B (512.0 MiB) | **12.37 ms** (p95 21.19, 4.6 MiB) | **40.4 GiB/s** | — | — |
+| `qwen.safetensors` (partial BF16) | 251,784,192 B (240.1 MiB) | **7.83 ms** (p95 10.04, 4.9 MiB) | **29.9 GiB/s** | *(exits 5 on U32 weights)* | n/a |
+| `qwen35.safetensors` (partial BF16+F32) | 781,510,848 B (745.3 MiB) | **17.75 ms** (p95 27.65, 5.2 MiB) | **41.0 GiB/s** | *(exits 5 on U32 weights)* | n/a |
+| `f32_512m.safetensors` (full 100% F32) | 536,870,912 B (512.0 MiB) | **12.37 ms** (p95 21.19, 4.6 MiB) | **40.4 GiB/s** | n/a | n/a |
 
 Throughput divides scanned weight bytes by median end-to-end wall time (including process startup, header parse, I/O and JSON output). `mri audit` sorts tensors before slicing (`O(T log T)`), coalesces per-tensor worker results in registers and uses bounded 128 KiB `pread` worker buffers (no `mmap`) so truncated files return clean I/O errors instead of `SIGBUS`. `mri` and `apr validate` ran 30 rotated samples each on `smol.safetensors`; PyTorch ran 10 samples; `qwen` and `qwen35` ran 50 samples each; `f32_512m` ran 40 rotated samples.
 
