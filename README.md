@@ -16,8 +16,6 @@
 
 <br>
 
-<img src="docs/assets/screenshot.jpg" alt="mri live terminal screenshot on macOS" width="800">
-
 </div>
 
 Check a GGUF, Safetensors or LoRA checkpoint before you load, ship or deploy it. MRI reads headers to verify offsets and shard indexes, list or filter tensors, diff revisions and estimate GPU memory. Run `mri audit` to scan floating-point weights and GGML quantized super-block scales for NaNs, infinities and zeroed tensors.
