@@ -467,3 +467,26 @@ test "demo uses a valid header and identifies its injected weight anomalies" {
         assert text.contains("norm.weight (nan=0, inf=0, all_zero=true)")
     }
 }
+
+test "parsers reject duplicate tensor names in sorted and unsorted headers" {
+    let dup_sorted = "{\"a\":{\"dtype\":\"F32\",\"shape\":[1],\"data_offsets\":[0,4]},\"a\":{\"dtype\":\"F32\",\"shape\":[1],\"data_offsets\":[4,8]}}"
+    let dup_unsorted = "{\"b\":{\"dtype\":\"F32\",\"shape\":[1],\"data_offsets\":[0,4]},\"a\":{\"dtype\":\"F32\",\"shape\":[1],\"data_offsets\":[4,8]},\"b\":{\"dtype\":\"F32\",\"shape\":[1],\"data_offsets\":[8,12]}}"
+    let dup_meta = "{\"__metadata__\":{\"k\":\"1\"},\"__metadata__\":{\"k\":\"2\"},\"a\":{\"dtype\":\"F32\",\"shape\":[1],\"data_offsets\":[0,4]}}"
+    assert (try parse_safetensors_header("s", 1024, dup_sorted)).ok() is .None
+    assert (try parse_safetensors_header("u", 1024, dup_unsorted)).ok() is .None
+    assert (try parse_safetensors_header("m", 1024, dup_meta)).ok() is .None
+
+    let b = std.bytes.Bytes.new()
+    b.push_str("GGUF")
+    push_u32_le(mut b, 3u32)
+    push_u64_le(mut b, 2)
+    push_u64_le(mut b, 0)
+    for _ in 0..2 {
+        push_gguf_str(mut b, "dup.weight")
+        push_u32_le(mut b, 1u32)
+        push_u64_le(mut b, 1)
+        push_u32_le(mut b, 0u32)
+        push_u64_le(mut b, 0)
+    }
+    assert (try parse_gguf_bytes("g", 1024, b.view_of())).ok() is .None
+}

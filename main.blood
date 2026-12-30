@@ -30,18 +30,30 @@ pub fn effective_params(m: ModelSummary) -> u64 {
 }
 
 priv fn matching_tensors(m: ModelSummary, filter: str) -> Vec<u64> {
-    let match_idx: Vec<u64> = []
+    let match_idx: Vec<u64> = Vec.with_capacity(if filter.is_empty() { m.tensors.len() } else { 0 })
+    let ordered = true
+    let previous: u64 = 0
     for idx in 0..m.tensors.len() {
         if filter.is_empty() || m.tensors[idx].name.contains(filter) {
+            if ordered && !match_idx.is_empty() && m.tensors[previous].name > m.tensors[idx].name {
+                ordered = false
+            }
+            previous = idx
             match_idx.push(idx)
         }
     }
+    if ordered { return move match_idx }
     match_idx.sort_by { a, b =>
         let na = m.tensors[a].name
         let nb = m.tensors[b].name
         if na < nb { .Less } else if na > nb { .Greater } else { .Equal }
     }
     match_idx
+}
+
+priv fn pad_column(mut out: std.bytes.Bytes, start: u64, width: u64) {
+    if out.len() - start < width { out.resize(start + width, ' ') }
+    out.push_byte(' ')
 }
 
 pub fn format_inspect_text(m: ModelSummary, show_tensors: bool, tensor_limit: u64, filter: str) -> str {
@@ -103,15 +115,27 @@ pub fn format_inspect_text(m: ModelSummary, show_tensors: bool, tensor_limit: u6
         if match_idx.is_empty() { out.push_str("  No matching tensors.\n") }
         let matched = match_idx.len()
         let show_n = if tensor_limit == 0 || matched < tensor_limit { matched } else { tensor_limit }
+        out.reserve(show_n * 96)
         for k in 0..show_n {
             let t = m.tensors[match_idx[k]]
-            out.push_str("  ${pad_right(t.dtype, 8)} ${pad_right(fmt_shape(t.shape.view_of()), 22)} ${pad_right(fmt_bytes(t.byte_len), 12)} ${t.name}\n")
+            out.push_str("  ")
+            let start = out.len()
+            out.push_str(t.dtype)
+            pad_column(mut out, start, 8)
+            start = out.len()
+            append_shape(mut out, t.shape.view_of())
+            pad_column(mut out, start, 22)
+            start = out.len()
+            append_bytes(mut out, t.byte_len)
+            pad_column(mut out, start, 12)
+            out.push_str(t.name)
+            out.push_byte('\n')
         }
         if matched > show_n {
             out.push_str("  ... (${matched - show_n} more tensors; pass --all to list every tensor)\n")
         }
     }
-    out.to_str() ?? ""
+    std.bytes.Bytes.into_str(move out) ?? ""
 }
 
 pub fn format_inspect_json(m: ModelSummary, show_tensors: bool, filter: str) -> str {
@@ -148,16 +172,27 @@ pub fn format_inspect_json(m: ModelSummary, show_tensors: bool, filter: str) -> 
     if show_tensors {
         let indices = matching_tensors(m, filter)
         out.push_str(",\n  \"matched_count\": ${indices.len()},\n  \"tensors\": [")
+        out.reserve(indices.len() * 128)
         for idx in 0..indices.len() {
             if idx > 0 { out.push_byte(',') }
             let t = m.tensors[indices[idx]]
-            out.push_str("\n    {\"name\": ${std.json.encode(t.name)}, \"dtype\": ${std.json.encode(t.dtype)}, \"shape\": ${fmt_shape(t.shape.view_of())}, \"elements\": ${t.num_params}, \"bytes\": ${t.byte_len}}")
+            out.push_str("\n    {\"name\": ")
+            append_json_str(mut out, t.name)
+            out.push_str(", \"dtype\": ")
+            append_json_str(mut out, t.dtype)
+            out.push_str(", \"shape\": ")
+            append_shape(mut out, t.shape.view_of())
+            out.push_str(", \"elements\": ")
+            out.push_u64(t.num_params)
+            out.push_str(", \"bytes\": ")
+            out.push_u64(t.byte_len)
+            out.push_byte('}')
         }
         out.push_str("\n  ]")
     }
     out.push_byte('\n')
     out.push_str("}\n")
-    out.to_str() ?? "{}"
+    std.bytes.Bytes.into_str(move out) ?? "{}"
 }
 
 pub fn format_meta_text(m: ModelSummary, filter: str) -> str {
@@ -175,7 +210,7 @@ pub fn format_meta_text(m: ModelSummary, filter: str) -> str {
         let v = m.metadata.lookup(k) ?? ""
         out.push_str("  ${pad_right(k, 38)} = $v\n")
     }
-    out.to_str() ?? ""
+    std.bytes.Bytes.into_str(move out) ?? ""
 }
 
 pub fn format_meta_json(m: ModelSummary, filter: str) -> str {
@@ -195,7 +230,7 @@ pub fn format_meta_json(m: ModelSummary, filter: str) -> str {
         out.push_str("  \"${json_escape(k)}\": \"${json_escape(v)}\"$comma\n")
     }
     out.push_str("}\n")
-    out.to_str() ?? "{}"
+    std.bytes.Bytes.into_str(move out) ?? "{}"
 }
 
 priv fn command_usage(cmd: str) -> str {
@@ -378,7 +413,7 @@ pub fn run_cli(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
     }
     let cmd = opts.cmd
     let path = opts.paths[0]
-    let m = inspect_any_file(path) catch {
+    let m = inspect_path(path, cmd == "inspect") catch {
         std.sys.IoError { kind, path: file } => return problem(args, file, io_message(kind), 1u8),
         reason => return problem(args, path, parse_message(reason), 2u8),
     }
@@ -396,7 +431,7 @@ pub fn run_cli(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
         let out = std.bytes.Bytes.new()
         out.push_str("FAIL $path (${m.issues.len()} integrity errors)\n")
         for i in 0..m.issues.len() { out.push_str("  ! ${m.issues[i]}\n") }
-        return emit(out.to_str() ?? "", 2u8)
+        return emit(std.bytes.Bytes.into_str(move out) ?? "", 2u8)
     }
     if cmd == "meta" {
         return emit(if opts.json { format_meta_json(m, opts.filter) } else { format_meta_text(m, opts.filter) }, status)

@@ -161,6 +161,25 @@ pub fn check_overlapping_spans(tensors: [TensorInfo], mut issues: Vec<str>) {
     }
 }
 
+/// Rejects duplicate tensor names without cloning strings.
+/// Callers can skip this when tensor names were already observed in strictly increasing order.
+pub fn check_duplicate_names(tensors: [TensorInfo]) fails { ParseErr } {
+    let n = tensors.len()
+    if n < 2 { return }
+    let order: Vec<u64> = Vec.with_capacity(n)
+    for i in 0..n { order.push(i) }
+    order.sort_by { a, b =>
+        let na = tensors[a].name
+        let nb = tensors[b].name
+        if na < nb { .Less } else if na > nb { .Greater } else { .Equal }
+    }
+    for i in 1..n {
+        if tensors[order[i - 1]].name == tensors[order[i]].name {
+            fail .DuplicateKey
+        }
+    }
+}
+
 pub fn parse_safetensors_header(
     path: str,
     file_bytes: u64,
@@ -178,7 +197,8 @@ pub fn parse_safetensors_header(
 
     // Reserve for typical headers, but cap the initial allocation for metadata-heavy files.
     let estimate = header_json.len() / 96
-    let tensors: Vec<TensorInfo> = Vec.with_capacity(if estimate > 32768 { 32768 } else { estimate })
+    let capacity = if estimate > 32768 { 32768 } else { estimate }
+    let tensors: Vec<TensorInfo> = Vec.with_capacity(capacity)
     let issues: Vec<str> = []
     let total_params: u64 = 0
     let indexed_bytes: u64 = 0
@@ -188,13 +208,14 @@ pub fn parse_safetensors_header(
     let data_offset_base: u64 = 8 + header_json.len()
     let payload_bytes: u64 = if file_bytes >= data_offset_base { file_bytes - data_offset_base } else { 0 }
 
-    let names: Map<str, bool> = Map.new()
+    let seen_metadata = false
+    let strictly_ordered = true
     while (reader.next_field_key() catch { _ => fail .MalformedJson }) is .Some(raw) {
         let key = std.json.key_str(raw) catch { _ => fail .MalformedJson }
         reader.enter_object() catch { _ => fail .InvalidTensor }
-        if names.contains(key) { fail .DuplicateKey }
-        names.insert(key.clone(), true)
         if key == "__metadata__" {
+            if seen_metadata { fail .DuplicateKey }
+            seen_metadata = true
             while (reader.next_field_key() catch { _ => fail .MalformedJson }) is .Some(mf) {
                 let mk = std.json.key_str(mf) catch { _ => fail .MalformedJson }
                 let mv = reader.read_str() catch { _ => fail .MalformedJson }
@@ -204,10 +225,13 @@ pub fn parse_safetensors_header(
             continue
         }
         if tensors.len() >= 1_000_000 { fail .HeaderTooLarge }
+        if strictly_ordered && !tensors.is_empty() && !(tensors[tensors.len() - 1].name < key) {
+            strictly_ordered = false
+        }
 
         // Pull consumes each value once. Match keys in place, including escaped JSON keys.
         let dtype = ""
-        let shape: Vec<u64> = []
+        let shape: Vec<u64> = Vec.with_capacity(2)
         let elems: u64 = 1
         let has_shape = false
         let b_start: u64 = 0
@@ -298,6 +322,7 @@ pub fn parse_safetensors_header(
     }
 
     if !reader.at_end() { fail .MalformedJson }
+    if !strictly_ordered { check_duplicate_names(tensors.view_of())? }
 
     for s in 0..15u64 {
         if slot_cnt[s] > 0 {

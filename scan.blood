@@ -43,7 +43,7 @@ pub fn scan_directory(root: str) -> Vec<ScanRow> needs { std.sys.Fs, std.tasks.T
 
     std.tasks.par_map_dynamic(paths, 1) { p =>
         try {
-            let m = inspect_single_file(p)?
+            let m = inspect_single_file(p, false)?
             let eff = effective_params(m)
             ScanRow {
                 path: p.clone(),

@@ -8,10 +8,10 @@ All notable changes to `mri` will be documented in this file.
 - Check Safetensors shard assignments against the index. Reject invalid offsets, duplicate names, unknown GGUF tensor types and malformed headers before reading weights.
 - Use `scan --check` to fail on invalid files or an empty inventory and `diff --check` to fail on structural changes.
 - Audits report coverage and skipped bytes. Invalid layouts and zero coverage now fail. Use `--require-full` for complete coverage and `--allow-zero` for intentionally zero-initialized weights.
-- Stream Safetensors headers, avoid allocating GGUF vocabulary arrays and batch weight reads across workers. Run `mri demo` to try verification and auditing in memory.
+- Stream Safetensors headers, avoid allocating GGUF vocabulary arrays, map single-file GGUF inspection headers, eliminate per-tensor duplicate-check string clones and temporary formatting buffers, and tune weight-audit worker slices to 128 KiB. Run `mri demo` to try verification and auditing in memory.
 - Exclude alignment padding from bits per weight and include quantization scales in KV estimates. Report unknown cache sizes when dimensions are missing.
 - Require a matching SHA-256 checksum in the release installer. Download errors stop installation instead of silently building main.
-- Replace standalone performance fixtures with [upstream tests and comparisons](bench/README.md).
+- Replace standalone performance fixtures with [upstream tests and native head-to-head benchmarks](bench/README.md).
 
 ## [0.2.1] — 2026-12-30
 

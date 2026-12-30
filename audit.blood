@@ -4,7 +4,7 @@
 /// with bounded per-worker read buffers.
 namespace mri
 
-const AUDIT_SLICE_BYTES: u64 = 262_144 // 256 KiB per worker
+const AUDIT_SLICE_BYTES: u64 = 131_072 // 128 KiB per worker (fits per-core L1d cache)
 
 @derive(Copy, Eq)
 pub enum FloatKind {
@@ -496,7 +496,7 @@ pub fn format_audit_text(r: AuditReport) -> str {
             out.push_str("  ... and ${r.findings.len() - lim} more flagged tensors\n")
         }
     }
-    out.to_str() ?? ""
+    std.bytes.Bytes.into_str(move out) ?? ""
 }
 
 pub fn format_audit_json(r: AuditReport, require_full: bool) -> str {
@@ -526,5 +526,5 @@ pub fn format_audit_json(r: AuditReport, require_full: bool) -> str {
         out.push_str("{\"name\": \"${json_escape(f.name)}\", \"dtype\": \"${f.dtype}\", \"nan\": ${f.nan_count}, \"inf\": ${f.inf_count}, \"all_zero\": $zs}")
     }
     out.push_str("]\n}\n")
-    out.to_str() ?? "{}"
+    std.bytes.Bytes.into_str(move out) ?? "{}"
 }

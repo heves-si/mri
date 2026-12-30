@@ -18,25 +18,27 @@ pub enum ParseErr {
     NoWeightsFound
 }
 
-pub fn fmt_bytes(n: u64) -> str {
-    let kb: u64 = 1024
-    let mb: u64 = 1024 * 1024
-    let gb: u64 = 1024 * 1024 * 1024
-    if n >= gb {
-        let whole = n / gb
-        let frac = ((n % gb) * 100) / gb
-        if frac < 10 { "$whole.0$frac GiB" } else { "$whole.$frac GiB" }
-    } else if n >= mb {
-        let whole = n / mb
-        let frac = ((n % mb) * 100) / mb
-        if frac < 10 { "$whole.0$frac MiB" } else { "$whole.$frac MiB" }
-    } else if n >= kb {
-        let whole = n / kb
-        let frac = ((n % kb) * 10) / kb
-        "$whole.$frac KiB"
-    } else {
-        "$n B"
+// Write directly into the listing buffer so each row needs no temporary strings.
+pub fn append_bytes(mut out: std.bytes.Bytes, n: u64) {
+    if n < 1024 {
+        out.push_u64(n)
+        out.push_str(" B")
+        return
     }
+    let unit: u64 = if n >= 1_073_741_824 { 1_073_741_824 } else if n >= 1_048_576 { 1_048_576 } else { 1024 }
+    let scale: u64 = if unit == 1024 { 10 } else { 100 }
+    let frac = ((n % unit) * scale) / unit
+    out.push_u64(n / unit)
+    out.push_byte('.')
+    if scale == 100 && frac < 10 { out.push_byte('0') }
+    out.push_u64(frac)
+    out.push_str(if unit == 1024 { " KiB" } else if unit == 1_048_576 { " MiB" } else { " GiB" })
+}
+
+pub fn fmt_bytes(n: u64) -> str {
+    let out = std.bytes.Bytes.with_capacity(24)
+    append_bytes(mut out, n)
+    std.bytes.Bytes.into_str(move out) ?? ""
 }
 
 pub fn fmt_params(n: u64) -> str {
@@ -71,8 +73,7 @@ pub fn fmt_bpw(payload_bytes: u64, total_params: u64) -> str {
     if frac < 10 { "$whole.0$frac bpw" } else { "$whole.$frac bpw" }
 }
 
-pub fn fmt_shape(shape: [u64]) -> str {
-    let out = std.bytes.Bytes.new()
+pub fn append_shape(mut out: std.bytes.Bytes, shape: [u64]) {
     out.push_byte('[')
     for idx in 0..shape.len() {
         if idx > 0 {
@@ -81,7 +82,12 @@ pub fn fmt_shape(shape: [u64]) -> str {
         out.push_u64(shape[idx])
     }
     out.push_byte(']')
-    out.to_str() ?? "[]"
+}
+
+pub fn fmt_shape(shape: [u64]) -> str {
+    let out = std.bytes.Bytes.new()
+    append_shape(mut out, shape)
+    std.bytes.Bytes.into_str(move out) ?? "[]"
 }
 
 pub fn read_u32_le(buf: [u8], at: u64) -> u32 fails { ParseErr } {
@@ -107,7 +113,27 @@ pub fn pad_right(s: str, width: u64) -> str {
     for _ in s.len()..width {
         out.push_byte(' ')
     }
-    out.to_str() ?? s.clone()
+    std.bytes.Bytes.into_str(move out) ?? s.clone()
+}
+
+/// Writes a JSON-encoded string directly into `out`, avoiding temporary allocations
+/// on the common ASCII path without quotes, backslashes, or control characters.
+pub fn append_json_str(mut out: std.bytes.Bytes, s: str) {
+    let simple = for i in 0..s.len() {
+        let b = s.byte(i)
+        if b < 0x20u8 || b == '"' || b == '\\' {
+            break false
+        }
+    } else {
+        true
+    }
+    if simple {
+        out.push_byte('"')
+        out.push_str(s)
+        out.push_byte('"')
+    } else {
+        out.push_str(std.json.encode(s))
+    }
 }
 
 pub fn json_escape(s: str) -> str {
@@ -127,7 +153,7 @@ pub fn trim_trailing_slash(p: str) -> str {
     for idx in 0..end {
         out.push_byte(p.byte(idx))
     }
-    out.to_str() ?? p.clone()
+    std.bytes.Bytes.into_str(move out) ?? p.clone()
 }
 
 pub fn str_ends_with(s: str, suffix: str) -> bool {
