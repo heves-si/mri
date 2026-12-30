@@ -22,7 +22,7 @@
 
 Check a GGUF, Safetensors or LoRA checkpoint before you load, ship or deploy it. MRI reads headers to verify offsets and shard indexes, list or filter tensors, diff revisions and estimate GPU memory. Run `mri audit` to scan floating-point weights and GGML quantized super-block scales for NaNs, infinities and zeroed tensors.
 
-One 893 KiB native binary. No Python, GPU, network access or model runtime. `mri.main` declares only `{ Env, Fs, Stdio }` (no `.Net`, no `.Process`, `0 unsafe`), and CI verifies zero network or exec symbols in every release binary.
+One 893 KiB native binary. No Python, GPU, network access or model runtime. `package.blood` seals capabilities to `{ Env, Fs, Stdio, Scheduler }` (no `.Net`, no `.Process`, `0 unsafe`), and CI verifies zero network or exec symbols in every release binary.
 
 ## Install
 
@@ -101,7 +101,7 @@ mri diff ./before/ ./after/ --check --json > changes.json
 mri audit ./checkpoint/ --require-full --allow-zero --json > audit.json
 ```
 
-Scans `F16`, `BF16`, `F32`, `F64`, `F8_E4M3` and `F8_E5M2` weights using SIMD unsigned-max kernels (`u16x16`, `u32x8`, `u8x32`), plus IEEE `F16`/`F32` super-block scales (`d`, `dmin`, `m`, `s`) across 17 GGML quantized formats (`Q4_0`, `Q4_1`, `Q5_0`, `Q5_1`, `Q8_0`, `Q8_1`, `Q2_K`, `Q3_K`, `Q4_K`, `Q5_K`, `Q6_K`, `Q8_K`, `TQ1_0`, `TQ2_0`, `Q1_0`, `Q2_0`, `PTQ1_0`), using bounded 128 KiB per-worker `pread` buffers. Flags NaNs, infinities and all-zero tensors by default (`--allow-zero` keeps the zero count without flagging zero-initialized tensors).
+Scans `F16`, `BF16`, `F32`, `F64`, `F8_E4M3` and `F8_E5M2` weights using SIMD unsigned-max kernels (`u16x16`, `u32x8`, `u8x32`), plus IEEE `F16`/`F32` super-block scales (`d`, `dmin`, `m`, `s`) across 25 GGML quantized formats (`Q4_0`, `Q4_1`, `Q5_0`, `Q5_1`, `Q8_0`, `Q8_1`, `Q2_K`, `Q3_K`, `Q4_K`, `Q5_K`, `Q6_K`, `Q8_K`, `IQ1_S`, `IQ2_XXS`, `IQ2_XS`, `IQ2_S`, `IQ3_XXS`, `IQ3_S`, `IQ4_NL`, `IQ4_XS`, `TQ1_0`, `TQ2_0`, `Q1_0`, `Q2_0`, `PTQ1_0`), using bounded 128 KiB per-worker `pread` buffers. Flags NaNs, infinities and all-zero tensors by default (`--allow-zero` keeps the zero count without flagging zero-initialized tensors).
 
 On quantized GGUF checkpoints like Qwen2.5-0.5B (`Q4_0`/`Q8_0`), SmolLM2 (`Q4_K`/`Q5_0`) and Stories15M (`Q4_0`), `mri audit --require-full` reaches 100% tensor coverage (`0 skipped`). On MLX Safetensors checkpoints containing packed `U32` integer weights, the default audit reports `coverage: "partial"`; pass `--require-full` to fail whenever any bytes are skipped. Zero coverage and read errors always fail.
 

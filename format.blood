@@ -62,12 +62,24 @@ pub fn fmt_params(n: u64) -> str {
     }
 }
 
-/// Formats effective bits-per-weight (`payload_bytes * 8 / total_params`) to 2 decimal places.
+/// Formats effective bits-per-weight (`payload_bytes * 8 / total_params`) to 2 decimal places
+/// without risking `u64` multiplication overflow on very large payload sizes.
 pub fn fmt_bpw(payload_bytes: u64, total_params: u64) -> str {
     if total_params == 0 {
         return "0.00 bpw"
     }
-    let scaled = (payload_bytes * 800) / total_params
+    let scaled: u64 = match try payload_bytes.checked_mul(800) {
+        .Ok(prod) => prod / total_params,
+        .Err(_) => {
+            let q = payload_bytes / total_params
+            let r = payload_bytes % total_params
+            let rem_scaled = match try r.checked_mul(800) {
+                .Ok(rp) => rp / total_params,
+                .Err(_) => r / (total_params / 800 + 1),
+            }
+            q * 800 + rem_scaled
+        },
+    }
     let whole = scaled / 100
     let frac = scaled % 100
     if frac < 10 { "$whole.0$frac bpw" } else { "$whole.$frac bpw" }

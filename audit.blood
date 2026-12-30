@@ -28,7 +28,7 @@ pub struct QuantSpec {
 }
 
 pub fn quant_spec_of(dtype: str) -> QuantSpec {
-    if dtype == "Q4_0" || dtype == "Q1_0" || dtype == "Q2_0" { return QuantSpec { block_bytes: 18, scale_offset: 0, two_scales: false, is_f32: false } }
+    if dtype == "Q4_0" || dtype == "IQ4_NL" || dtype == "Q1_0" || dtype == "Q2_0" { return QuantSpec { block_bytes: 18, scale_offset: 0, two_scales: false, is_f32: false } }
     if dtype == "Q4_1" { return QuantSpec { block_bytes: 20, scale_offset: 0, two_scales: true, is_f32: false } }
     if dtype == "Q5_0" { return QuantSpec { block_bytes: 22, scale_offset: 0, two_scales: false, is_f32: false } }
     if dtype == "Q5_1" { return QuantSpec { block_bytes: 24, scale_offset: 0, two_scales: true, is_f32: false } }
@@ -40,6 +40,13 @@ pub fn quant_spec_of(dtype: str) -> QuantSpec {
     if dtype == "Q5_K" { return QuantSpec { block_bytes: 176, scale_offset: 0, two_scales: true, is_f32: false } }
     if dtype == "Q6_K" { return QuantSpec { block_bytes: 210, scale_offset: 208, two_scales: false, is_f32: false } }
     if dtype == "Q8_K" { return QuantSpec { block_bytes: 292, scale_offset: 0, two_scales: false, is_f32: true } }
+    if dtype == "IQ1_S" { return QuantSpec { block_bytes: 50, scale_offset: 0, two_scales: false, is_f32: false } }
+    if dtype == "IQ2_XXS" { return QuantSpec { block_bytes: 66, scale_offset: 0, two_scales: false, is_f32: false } }
+    if dtype == "IQ2_XS" { return QuantSpec { block_bytes: 74, scale_offset: 0, two_scales: false, is_f32: false } }
+    if dtype == "IQ2_S" { return QuantSpec { block_bytes: 82, scale_offset: 0, two_scales: false, is_f32: false } }
+    if dtype == "IQ3_XXS" { return QuantSpec { block_bytes: 98, scale_offset: 0, two_scales: false, is_f32: false } }
+    if dtype == "IQ3_S" { return QuantSpec { block_bytes: 110, scale_offset: 0, two_scales: false, is_f32: false } }
+    if dtype == "IQ4_XS" { return QuantSpec { block_bytes: 136, scale_offset: 0, two_scales: false, is_f32: false } }
     if dtype == "TQ1_0" { return QuantSpec { block_bytes: 54, scale_offset: 52, two_scales: false, is_f32: false } }
     if dtype == "TQ2_0" { return QuantSpec { block_bytes: 66, scale_offset: 64, two_scales: false, is_f32: false } }
     if dtype == "PTQ1_0" { return QuantSpec { block_bytes: 28, scale_offset: 26, two_scales: false, is_f32: false } }
@@ -542,9 +549,16 @@ priv fn audit_worker(
                 cur_fd = (try std.sys.Fs.open(files[cur_file], .Read)).ok()
             }
             buf.clear()
-            let got = if cur_fd is .Some(fd) {
-                std.sys.Fs.read_at(fd, head.abs_offset, plan.len, mut buf) catch { std.sys.IoError { .. } => 0 }
-            } else { 0 }
+            let got: u64 = 0
+            if cur_fd is .Some(fd) {
+                while buf.len() < plan.len {
+                    let nread = std.sys.Fs.read_at(fd, head.abs_offset + buf.len(), plan.len - buf.len(), mut buf) catch {
+                        std.sys.IoError { .. } => break
+                    }
+                    if nread == 0 { break }
+                }
+                got = buf.len()
+            }
             for i in plan.first..plan.end {
                 let w = slices[i]
                 let start = w.abs_offset - head.abs_offset

@@ -568,4 +568,62 @@ test "quantized GGML block-scale auditor detects NaN, Inf, and all-zero scales" 
     q8k[2] = 0xC0u8; q8k[3] = 0x7Fu8 // f32 qNaN
     let b8k = scan_quant_scales(quant_spec_of("Q8_K"), q8k.view_of())
     assert b8k.nan_count == 1 && b8k.inf_count == 0 && b8k.any_nonzero
+
+    // IQ4_NL (18B) & IQ4_XS (136B) & IQ2_XXS (66B): f16 d at offset 0
+    let iq4nl: Vec<u8> = Vec.filled(18, 0u8)
+    iq4nl[0] = 0x01u8; iq4nl[1] = 0x7Eu8
+    assert scan_quant_scales(quant_spec_of("IQ4_NL"), iq4nl.view_of()).nan_count == 1
+
+    let iq4xs: Vec<u8> = Vec.filled(136, 0u8)
+    iq4xs[0] = 0x00u8; iq4xs[1] = 0x7Cu8
+    assert scan_quant_scales(quant_spec_of("IQ4_XS"), iq4xs.view_of()).inf_count == 1
+
+    let iq2xxs: Vec<u8> = Vec.filled(66, 0u8)
+    iq2xxs[0] = 0x00u8; iq2xxs[1] = 0xFCu8
+    assert scan_quant_scales(quant_spec_of("IQ2_XXS"), iq2xxs.view_of()).inf_count == 1
+}
+
+test "gguf decodes signed integer and float metadata accurately" {
+    let b = std.bytes.Bytes.new()
+    b.push_str("GGUF")
+    push_u32_le(mut b, 3u32)
+    push_u64_le(mut b, 0)
+    push_u64_le(mut b, 4)
+
+    push_gguf_str(mut b, "meta.neg_i8")
+    push_u32_le(mut b, 1u32)
+    b.push_byte(0xFEu8) // -2
+
+    push_gguf_str(mut b, "meta.neg_i32")
+    push_u32_le(mut b, 5u32)
+    push_u32_le(mut b, 0xFFFF_FFFEu32) // -2
+
+    push_gguf_str(mut b, "meta.f32")
+    push_u32_le(mut b, 6u32)
+    push_u32_le(mut b, 0x3FC0_0000u32) // 1.5
+
+    push_gguf_str(mut b, "meta.f64")
+    push_u32_le(mut b, 12u32)
+    push_u64_le(mut b, 0x4004_0000_0000_0000u64) // 2.5
+
+    let m = parse_gguf_bytes("signed.gguf", 256, b.view_of())?
+    assert m.metadata.lookup("meta.neg_i8") == .Some("-2")
+    assert m.metadata.lookup("meta.neg_i32") == .Some("-2")
+    assert m.metadata.lookup("meta.f32") == .Some("1.5")
+    assert m.metadata.lookup("meta.f64") == .Some("2.5")
+}
+
+test "unindexed multi-shard directory detects duplicate tensor names and fmt_bpw avoids overflow" {
+    let s1 = "{\"dup\":{\"dtype\":\"F16\",\"shape\":[2],\"data_offsets\":[0,4]}}"
+    let s2 = "{\"dup\":{\"dtype\":\"F16\",\"shape\":[2],\"data_offsets\":[0,4]}}"
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/unindexed_dup")?
+        std.sys.Fs.write("/unindexed_dup/a.safetensors", make_safetensors_bytes(s1, 4))?
+        std.sys.Fs.write("/unindexed_dup/b.safetensors", make_safetensors_bytes(s2, 4))?
+        let m = inspect_any_file("/unindexed_dup")?
+        assert m.issues.len() == 1
+        assert m.issues[0].contains("duplicate tensor across shards")
+    }
+    // Huge payload_bytes that would overflow `payload_bytes * 800`
+    assert fmt_bpw(100_000_000_000_000_000, 50_000_000_000_000_000) == "16.00 bpw"
 }

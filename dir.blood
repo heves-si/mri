@@ -140,6 +140,13 @@ priv fn merge_summaries(dir_path: str, move shards: Vec<ModelSummary>) -> ModelS
     tensors.sort_by { a, b =>
         if a.name < b.name { .Less } else if a.name > b.name { .Greater } else { .Equal }
     }
+    if n_shards > 1 {
+        for ti in 1..tensors.len() {
+            if tensors[ti - 1].name == tensors[ti].name {
+                issues.push("duplicate tensor across shards: `${tensors[ti].name}`")
+            }
+        }
+    }
 
     let fmt_str = if n_shards > 1 {
         "$first_fmt ($n_shards shards)"

@@ -2,4 +2,6 @@ Package {
     name: "mri"
     version: "0.3.1"
     entry: "mri.main"
+    caps: [.Env, .Fs, .Stdio, .Scheduler]
+    test_caps: [.Env, .Fs, .Stdio, .Scheduler]
 }

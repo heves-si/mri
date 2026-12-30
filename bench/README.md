@@ -11,7 +11,7 @@ MRI and the reference readers agreed on **55 upstream inputs** in the full suite
 - 6 files from Hugging Face's [Python tests](https://github.com/safetensors/safetensors/blob/v0.8.0/bindings/python/tests/test_simple.py), GPT-2 and LoRA benchmark fixtures, 19 llama.cpp vocabulary files and the [Stories15M Q4_0 checkpoint](https://github.com/ggml-org/llama.cpp/blob/2bbde6cd123cb9e344cb7fe4f58746c7f28a204d/tests/CMakeLists.txt).
 - **Weight audit cross-check:** `compare.py --audit` matched PyTorch (`isnan`, `isinf`, `count_nonzero`) across all 1,160 tensors in GPT-2/LoRA and all **1,727 real float tensors** in SmolLM2-135M (272), Qwen3-4B 4-bit (651) and Qwen3.5-2B 4-bit (804).
 
-CI runs the Rust test cases, llama.cpp reader/writer suites, 22 native unit/property tests and a binary zero-network seal check on every push. The upstream suites ran separately (18/18 Hugging Face Python tests passed; 9/9 non-quantizer llama.cpp tests passed, with 3 optional `ptq1_quantize_cli_roundtrip` tests failing inside llama.cpp before MRI ran due to two extra leading size-1 dimensions).
+CI runs the Rust test cases, llama.cpp reader/writer suites, 25 native unit/property tests and a binary zero-network seal check on every push. The upstream suites ran separately (18/18 Hugging Face Python tests passed; 9/9 non-quantizer llama.cpp tests passed, with 3 optional `ptq1_quantize_cli_roundtrip` tests failing inside llama.cpp before MRI ran due to two extra leading size-1 dimensions).
 
 ## Head-to-head against native tools
 
