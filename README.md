@@ -26,7 +26,14 @@ One 893 KiB native binary. No Python, GPU, network access or model runtime. `mri
 
 ## Install
 
-Installs the latest release to `~/.local/bin` after verifying its SHA-256 against the release manifest (Apple Silicon macOS and Linux x86-64 / ARM64):
+Homebrew (Apple Silicon macOS and Linux):
+
+```sh
+brew install heves-si/tap/mri
+mri demo
+```
+
+Or install the latest release directly to `~/.local/bin` with SHA-256 verification:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/heves-si/mri/main/install.sh | sh

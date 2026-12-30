@@ -170,6 +170,7 @@ priv fn merge_summaries(dir_path: str, move shards: Vec<ModelSummary>) -> ModelS
         dtype_counts: move dtype_counts,
         dtype_bytes: move dtype_bytes,
         tensors: move tensors,
+        name_order: [],
         issues: move issues,
     }
 }

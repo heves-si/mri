@@ -35,6 +35,7 @@ pub struct ModelSummary {
     pub dtype_counts: Map<str, u64>
     pub dtype_bytes: Map<str, u64>
     pub tensors: Vec<TensorInfo>
+    pub name_order: Vec<u64>
     pub issues: Vec<str>
 }
 
@@ -161,12 +162,12 @@ pub fn check_overlapping_spans(tensors: [TensorInfo], mut issues: Vec<str>) {
     }
 }
 
-/// Rejects duplicate tensor names without cloning strings.
-/// Callers can skip this when tensor names were already observed in strictly increasing order.
-pub fn check_duplicate_names(tensors: [TensorInfo]) fails { ParseErr } {
+/// Rejects duplicate tensor names without cloning strings and returns the
+/// sorted index order so callers never have to sort tensor names a second time.
+pub fn check_duplicate_names(tensors: [TensorInfo]) -> Vec<u64> fails { ParseErr } {
     let n = tensors.len()
-    if n < 2 { return }
     let order: Vec<u64> = Vec.with_capacity(n)
+    if n < 2 { return order }
     for i in 0..n { order.push(i) }
     order.sort_by { a, b =>
         let na = tensors[a].name
@@ -178,6 +179,7 @@ pub fn check_duplicate_names(tensors: [TensorInfo]) fails { ParseErr } {
             fail .DuplicateKey
         }
     }
+    order
 }
 
 pub fn parse_safetensors_header(
@@ -322,7 +324,7 @@ pub fn parse_safetensors_header(
     }
 
     if !reader.at_end() { fail .MalformedJson }
-    if !strictly_ordered { check_duplicate_names(tensors.view_of())? }
+    let name_order: Vec<u64> = if !strictly_ordered { check_duplicate_names(tensors.view_of())? } else { [] }
 
     for s in 0..15u64 {
         if slot_cnt[s] > 0 {
@@ -371,6 +373,7 @@ pub fn parse_safetensors_header(
         dtype_counts: move dtype_counts,
         dtype_bytes: move dtype_bytes,
         tensors: move tensors,
+        name_order: move name_order,
         issues: move issues,
     }
 }
@@ -383,6 +386,10 @@ pub fn read_safetensors_header(path: str, fd: std.os.Fd, size: u64, header_len: 
     if 8 + header_len > size {
         fail .BoundsExceeded
     }
-    let header_raw = std.sys.Fs.read_exact_at(fd, 8, header_len)?
+    let header_raw = std.bytes.Bytes.with_capacity(header_len)
+    while header_raw.len() < header_len {
+        let got = std.sys.Fs.read_at(fd, 8 + header_raw.len(), header_len - header_raw.len(), mut header_raw)?
+        if got == 0 { fail .BoundsExceeded }
+    }
     parse_safetensors_header(path, size, header_raw.view_of())?
 }

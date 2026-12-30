@@ -29,26 +29,49 @@ pub fn effective_params(m: ModelSummary) -> u64 {
     total
 }
 
+/// Returns tensor indices in name order matching `filter`.
+/// Parsers already sorted `m.tensors` (when `name_order` is empty) or stored
+/// the sorted index array in `m.name_order`, so no second sort is ever needed.
 priv fn matching_tensors(m: ModelSummary, filter: str) -> Vec<u64> {
-    let match_idx: Vec<u64> = Vec.with_capacity(if filter.is_empty() { m.tensors.len() } else { 0 })
-    let ordered = true
-    let previous: u64 = 0
-    for idx in 0..m.tensors.len() {
+    let n = m.tensors.len()
+    let has_order = m.name_order.len() == n
+    let match_idx: Vec<u64> = Vec.with_capacity(if filter.is_empty() { n } else { 0 })
+    for k in 0..n {
+        let idx = if has_order { m.name_order[k] } else { k }
         if filter.is_empty() || m.tensors[idx].name.contains(filter) {
-            if ordered && !match_idx.is_empty() && m.tensors[previous].name > m.tensors[idx].name {
-                ordered = false
-            }
-            previous = idx
             match_idx.push(idx)
         }
     }
-    if ordered { return move match_idx }
-    match_idx.sort_by { a, b =>
-        let na = m.tensors[a].name
-        let nb = m.tensors[b].name
-        if na < nb { .Less } else if na > nb { .Greater } else { .Equal }
-    }
     match_idx
+}
+
+priv fn append_tensor_row(mut out: std.bytes.Bytes, t: TensorInfo) {
+    out.push_str("  ")
+    let start = out.len()
+    out.push_str(t.dtype)
+    pad_column(mut out, start, 8)
+    start = out.len()
+    append_shape(mut out, t.shape)
+    pad_column(mut out, start, 22)
+    start = out.len()
+    append_bytes(mut out, t.byte_len)
+    pad_column(mut out, start, 12)
+    out.push_str(t.name)
+    out.push_byte('\n')
+}
+
+priv fn append_tensor_json(mut out: std.bytes.Bytes, t: TensorInfo) {
+    out.push_str("\n    {\"name\": ")
+    append_json_str(mut out, t.name)
+    out.push_str(", \"dtype\": ")
+    append_json_str(mut out, t.dtype)
+    out.push_str(", \"shape\": ")
+    append_shape(mut out, t.shape)
+    out.push_str(", \"elements\": ")
+    out.push_u64(t.num_params)
+    out.push_str(", \"bytes\": ")
+    out.push_u64(t.byte_len)
+    out.push_byte('}')
 }
 
 priv fn pad_column(mut out: std.bytes.Bytes, start: u64, width: u64) {
@@ -111,28 +134,31 @@ pub fn format_inspect_text(m: ModelSummary, show_tensors: bool, tensor_limit: u6
             out.push_str(" (filter: `$filter`)")
         }
         out.push_str(":\n")
-        let match_idx = matching_tensors(m, filter)
-        if match_idx.is_empty() { out.push_str("  No matching tensors.\n") }
-        let matched = match_idx.len()
-        let show_n = if tensor_limit == 0 || matched < tensor_limit { matched } else { tensor_limit }
-        out.reserve(show_n * 96)
-        for k in 0..show_n {
-            let t = m.tensors[match_idx[k]]
-            out.push_str("  ")
-            let start = out.len()
-            out.push_str(t.dtype)
-            pad_column(mut out, start, 8)
-            start = out.len()
-            append_shape(mut out, t.shape)
-            pad_column(mut out, start, 22)
-            start = out.len()
-            append_bytes(mut out, t.byte_len)
-            pad_column(mut out, start, 12)
-            out.push_str(t.name)
-            out.push_byte('\n')
-        }
-        if matched > show_n {
-            out.push_str("  ... (${matched - show_n} more tensors; pass --all to list every tensor)\n")
+        if filter.is_empty() {
+            let matched = m.tensors.len()
+            if matched == 0 { out.push_str("  No matching tensors.\n") }
+            let show_n = if tensor_limit == 0 || matched < tensor_limit { matched } else { tensor_limit }
+            let has_order = m.name_order.len() == matched
+            out.reserve(show_n * 96)
+            for k in 0..show_n {
+                let idx = if has_order { m.name_order[k] } else { k }
+                append_tensor_row(mut out, m.tensors[idx])
+            }
+            if matched > show_n {
+                out.push_str("  ... (${matched - show_n} more tensors; pass --all to list every tensor)\n")
+            }
+        } else {
+            let match_idx = matching_tensors(m, filter)
+            if match_idx.is_empty() { out.push_str("  No matching tensors.\n") }
+            let matched = match_idx.len()
+            let show_n = if tensor_limit == 0 || matched < tensor_limit { matched } else { tensor_limit }
+            out.reserve(show_n * 96)
+            for k in 0..show_n {
+                append_tensor_row(mut out, m.tensors[match_idx[k]])
+            }
+            if matched > show_n {
+                out.push_str("  ... (${matched - show_n} more tensors; pass --all to list every tensor)\n")
+            }
         }
     }
     std.bytes.Bytes.into_str(move out) ?? ""
@@ -170,25 +196,27 @@ pub fn format_inspect_json(m: ModelSummary, show_tensors: bool, filter: str) -> 
     out.push_str("  \"dtype_counts\": ${std.json.encode(m.dtype_counts)},\n")
     out.push_str("  \"dtype_bytes\": ${std.json.encode(m.dtype_bytes)}")
     if show_tensors {
-        let indices = matching_tensors(m, filter)
-        out.push_str(",\n  \"matched_count\": ${indices.len()},\n  \"tensors\": [")
-        out.reserve(indices.len() * 128)
-        for idx in 0..indices.len() {
-            if idx > 0 { out.push_byte(',') }
-            let t = m.tensors[indices[idx]]
-            out.push_str("\n    {\"name\": ")
-            append_json_str(mut out, t.name)
-            out.push_str(", \"dtype\": ")
-            append_json_str(mut out, t.dtype)
-            out.push_str(", \"shape\": ")
-            append_shape(mut out, t.shape)
-            out.push_str(", \"elements\": ")
-            out.push_u64(t.num_params)
-            out.push_str(", \"bytes\": ")
-            out.push_u64(t.byte_len)
-            out.push_byte('}')
+        if filter.is_empty() {
+            let n = m.tensors.len()
+            let has_order = m.name_order.len() == n
+            out.push_str(",\n  \"matched_count\": $n,\n  \"tensors\": [")
+            out.reserve(n * 128)
+            for k in 0..n {
+                if k > 0 { out.push_byte(',') }
+                let idx = if has_order { m.name_order[k] } else { k }
+                append_tensor_json(mut out, m.tensors[idx])
+            }
+            out.push_str("\n  ]")
+        } else {
+            let indices = matching_tensors(m, filter)
+            out.push_str(",\n  \"matched_count\": ${indices.len()},\n  \"tensors\": [")
+            out.reserve(indices.len() * 128)
+            for idx in 0..indices.len() {
+                if idx > 0 { out.push_byte(',') }
+                append_tensor_json(mut out, m.tensors[indices[idx]])
+            }
+            out.push_str("\n  ]")
         }
-        out.push_str("\n  ]")
     }
     out.push_byte('\n')
     out.push_str("}\n")

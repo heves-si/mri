@@ -333,7 +333,7 @@ pub fn parse_gguf_bytes(path: str, file_bytes: u64, buf: [u8]) -> ModelSummary f
         })
     }
 
-    if !strictly_ordered { check_duplicate_names(tensors.view_of())? }
+    let name_order: Vec<u64> = if !strictly_ordered { check_duplicate_names(tensors.view_of())? } else { [] }
 
     for g in 0..32u64 {
         if q_cnt[g] > 0 {
@@ -387,6 +387,7 @@ pub fn parse_gguf_bytes(path: str, file_bytes: u64, buf: [u8]) -> ModelSummary f
         dtype_counts: move dtype_counts,
         dtype_bytes: move dtype_bytes,
         tensors: move tensors,
+        name_order: move name_order,
         issues: move issues,
     }
 }
