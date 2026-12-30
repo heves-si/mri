@@ -2,6 +2,14 @@
 
 All notable changes to `mri` are documented in this file.
 
+## [0.3.2] - 2026-12-30
+
+- Expand GGML quantized super-block scale auditing from 17 to 25 formats by adding `IQ1_S`, `IQ2_XXS`, `IQ2_XS`, `IQ2_S`, `IQ3_XXS`, `IQ3_S`, `IQ4_NL`, and `IQ4_XS` (verified against `llama.cpp` `ggml-common.h`).
+- Seal package capabilities in `package.blood` (`caps: [.Env, .Fs, .Stdio, .Scheduler]`) so Blood enforces zero-network / zero-process isolation at the manifest level.
+- Decode signed GGUF integer metadata (`INT8`, `INT16`, `INT32`, `INT64`) accurately as signed values and format `FLOAT32`/`FLOAT64` metadata with real IEEE values via `std.f32.from_bits` / `std.f64.from_bits`.
+- Handle POSIX partial/short `pread` calls in `mri audit` workers by looping until full slice length or EOF.
+- Detect duplicate tensor names across unindexed multi-shard directories and guard `fmt_bpw` against `u64` multiplication overflow.
+
 ## [0.3.1] - 2026-12-30
 
 - Audit IEEE `F16`/`F32` super-block scales (`d`, `dmin`, `m`, `s`) across 17 GGML quantized formats (`Q4_0`, `Q4_1`, `Q5_0`, `Q5_1`, `Q8_0`, `Q8_1`, `Q2_K`, `Q3_K`, `Q4_K`, `Q5_K`, `Q6_K`, `Q8_K`, `TQ1_0`, `TQ2_0`, `Q1_0`, `Q2_0`, `PTQ1_0`) with block-aligned worker slices, giving 100% coverage (`0 skipped`) on quantized GGUF checkpoints at up to 32 GiB/s (12.3 ms for 403 MiB Qwen2.5-0.5B).
