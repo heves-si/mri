@@ -87,7 +87,7 @@ pub fn format_scan_text(root: str, rows: [ScanRow]) -> str {
         out.push_str("  $st ${pad_right(fmt_bytes(r.file_bytes), 11)} ${pad_right(fmt_params(r.params), 8)} ${pad_right(r.bpw, 10)} ${pad_right(r.architecture, 22)} ${r.path}\n")
         for j in 0..r.issues.len() { out.push_str("       ! ${r.issues[j]}\n") }
     }
-    out.to_str() ?? ""
+    std.bytes.Bytes.into_str(move out) ?? ""
 }
 
 pub fn format_scan_json(rows: [ScanRow]) -> str {
@@ -100,5 +100,5 @@ pub fn format_scan_json(rows: [ScanRow]) -> str {
         out.push_str("  {\"path\": \"${json_escape(r.path)}\", \"format\": \"${json_escape(r.format)}\", \"architecture\": \"${json_escape(r.architecture)}\", \"file_bytes\": ${r.file_bytes}, \"params\": ${r.params}, \"bpw\": \"${r.bpw}\", \"tensors\": ${r.tensors}, \"ok\": $oks, \"issues\": ${std.json.encode(r.issues)}}$comma\n")
     }
     out.push_str("]\n")
-    out.to_str() ?? "[]"
+    std.bytes.Bytes.into_str(move out) ?? "[]"
 }

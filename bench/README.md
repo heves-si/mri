@@ -15,7 +15,7 @@ CI runs the Rust test cases, llama.cpp reader/writer suites, 22 native unit/prop
 
 ## Head-to-head against native tools
 
-Measured on one Apple M3 Pro running macOS 26.6.2, Blood 0.0.26 release build (`--release --lto=full`, 877 KiB binary) and Hyperfine 2.0.0 (`--shell=none`, warm filesystem cache, output discarded). To remove execution-order bias, every multi-tool benchmark rotates tool order across repeated batches and pools all samples. [Full raw samples and peak RSS](results/competitors-m3-pro.json).
+Measured on one Apple M3 Pro running macOS 26.6.2, Blood 0.0.26 release build (`--release --lto=full`, 893 KiB binary) and Hyperfine 2.0.0 (`--shell=none`, warm filesystem cache, output discarded). To remove execution-order bias, every multi-tool benchmark rotates tool order across repeated batches and pools all samples. [Full raw samples and peak RSS](results/competitors-m3-pro.json).
 
 Before timing, every tool's output was checked to verify it printed every tensor name (and exact dtypes, shapes, element counts and byte counts for `stprobe`).
 

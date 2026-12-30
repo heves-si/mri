@@ -11,7 +11,7 @@ make all
 ./mri demo
 ```
 
-`make all` runs the type checker, linter, native tests and release build with ThinLTO. Keep the linter at zero findings.
+`make all` runs the type checker, linter, native tests and release build with Full LTO. Keep the linter at zero findings.
 
 CI also compares MRI with Hugging Face Safetensors and llama.cpp. See [upstream checks](bench/README.md) to reproduce them or check your own files. For performance changes, include the exact command, tool versions, hardware and raw timings. Identify whether the command reads headers or weight data.
 

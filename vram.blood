@@ -132,7 +132,7 @@ pub fn enrich_from_sibling_config(mut m: ModelSummary) needs { std.sys.Fs } {
                 b.push_byte(m.path.byte(idx))
             }
             b.push_str("config.json")
-            b.to_str() ?? "config.json"
+            std.bytes.Bytes.into_str(move b) ?? "config.json"
         },
         .None => "config.json",
     }
@@ -153,7 +153,7 @@ pub fn format_vram_report(m: ModelSummary, est: VramEstimate) -> str {
     if !est.kv_known {
         out.push_str("  KV Cache     : unknown. Add the matching config.json beside the weights.\n")
         out.push_str("  Hardware fit : unavailable without attention dimensions.\n")
-        return out.to_str() ?? ""
+        return std.bytes.Bytes.into_str(move out) ?? ""
     }
     if m.context_length > 0 && est.ctx_tokens > m.context_length {
         out.push_str("  Warning      : requested context exceeds the configured ${m.context_length} tokens.\n")
@@ -183,7 +183,7 @@ pub fn format_vram_report(m: ModelSummary, est: VramEstimate) -> str {
         let q4_ok = if est.total_q4_bytes <= cap { "FIT" } else { "NO " }
         out.push_str("  $label : $f16_ok / $q8_ok / $q4_ok\n")
     }
-    out.to_str() ?? ""
+    std.bytes.Bytes.into_str(move out) ?? ""
 }
 
 pub fn format_vram_json(m: ModelSummary, est: VramEstimate) -> str {
@@ -205,7 +205,7 @@ pub fn format_vram_json(m: ModelSummary, est: VramEstimate) -> str {
         out.push_str("  \"overhead_bytes\": ${est.overhead_bytes},\n")
         out.push_str("  \"kv_fp16_bytes\": null, \"kv_q8_bytes\": null, \"kv_q4_bytes\": null,\n")
         out.push_str("  \"total_fp16_bytes\": null, \"total_q8_bytes\": null, \"total_q4_bytes\": null\n}\n")
-        return out.to_str() ?? "{}"
+        return std.bytes.Bytes.into_str(move out) ?? "{}"
     }
     out.push_str("  \"kv_fp16_bytes\": ${est.kv_fp16_bytes},\n")
     out.push_str("  \"kv_q8_bytes\": ${est.kv_q8_bytes},\n")
@@ -215,5 +215,5 @@ pub fn format_vram_json(m: ModelSummary, est: VramEstimate) -> str {
     out.push_str("  \"total_q8_bytes\": ${est.total_q8_bytes},\n")
     out.push_str("  \"total_q4_bytes\": ${est.total_q4_bytes}\n")
     out.push_str("}\n")
-    out.to_str() ?? "{}"
+    std.bytes.Bytes.into_str(move out) ?? "{}"
 }

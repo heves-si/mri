@@ -1,4 +1,4 @@
-/// `mri` — Zero-dependency native GGUF, Safetensors & LoRA inspector, integrity verifier,
+/// `mri`: Zero-dependency native GGUF, Safetensors & LoRA inspector, integrity verifier,
 /// metadata browser, structural diff tool, and GQA KV-cache VRAM calculator in pure Blood.
 namespace mri
 
@@ -246,7 +246,7 @@ priv fn command_usage(cmd: str) -> str {
 }
 
 priv fn usage_text() -> str {
-    "mri 0.3.0-dev — inspect GGUF and Safetensors checkpoints\n\n  mri <path>                 Inspect a file or model directory\n  mri inspect <path>         Show model details and filter tensors\n  mri verify <path>          Check headers and shard layouts\n  mri audit <path>           Find NaN, Inf and all-zero weights\n  mri scan <dir>             Inventory a model cache recursively\n  mri diff <before> <after>  Compare tensor names, shapes and dtypes\n  mri vram <path>            Estimate memory for a context and batch\n  mri meta <path>            Read file metadata\n  mri demo                   Try verify and audit without a download\n\nRun mri <command> --help for options. Use --json for scripts.\n"
+    "mri 0.3.0: inspect, verify and audit GGUF and Safetensors checkpoints\n\n  mri <path>                 Inspect a file or model directory\n  mri inspect <path>         Show model details and filter tensors\n  mri verify <path>          Check headers and shard layouts\n  mri audit <path>           Find NaN, Inf and all-zero weights\n  mri scan <dir>             Inventory a model cache recursively\n  mri diff <before> <after>  Compare tensor names, shapes and dtypes\n  mri vram <path>            Estimate memory for a context and batch\n  mri meta <path>            Read file metadata\n  mri demo                   Try verify and audit without a download\n\nRun mri <command> --help for options. Use --json for scripts.\n"
 }
 
 priv struct Options {
@@ -406,7 +406,7 @@ priv fn help(args: [str]) -> u8 needs { std.sys.Stdio } {
 pub fn run_cli(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
     if args.is_empty() || args[0] == "help" || help_requested(args) { return help(args) }
     if args[0] == "-V" || args[0] == "--version" || args[0] == "version" {
-        return emit("mri 0.3.0-dev\n", 0u8)
+        return emit("mri 0.3.0\n", 0u8)
     }
     let opts = parse_options(args) catch {
         UsageError { message } => return problem(args, "", message, 1u8)

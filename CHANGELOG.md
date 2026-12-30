@@ -1,51 +1,36 @@
 # Changelog
 
-All notable changes to `mri` will be documented in this file.
+All notable changes to `mri` are documented in this file.
 
-## Unreleased · 0.3.0-dev
+## [0.3.0] - 2026-12-30
 
-- Inspect a path directly, get per-command help and export filtered tensor names, shapes, dtypes and byte sizes with `--json`.
-- Check Safetensors shard assignments against the index. Reject invalid offsets, duplicate names, unknown GGUF tensor types and malformed headers before reading weights.
-- Use `scan --check` to fail on invalid files or an empty inventory and `diff --check` to fail on structural changes.
-- Audits report coverage and skipped bytes. Invalid layouts and zero coverage now fail. Use `--require-full` for complete coverage and `--allow-zero` for intentionally zero-initialized weights.
-- Stream Safetensors headers, store 0D–4D tensor shapes inline (eliminating per-tensor heap allocations), avoid allocating GGUF vocabulary arrays, map single-file GGUF inspection headers, add `u32x8`/`u8x32` SIMD unsigned-max kernels for F32/FP8 audits, sort tensors before slicing (`O(T log T)`), coalesce worker results in registers, and tune worker slices to 128 KiB with Full LTO (877 KiB binary). Run `mri demo` to try verification and auditing in memory.
-- Verify the zero-network / zero-exec binary seal in CI alongside upstream conformance tests and native head-to-head benchmarks.
-- Exclude alignment padding from bits per weight and include quantization scales in KV estimates. Report unknown cache sizes when dimensions are missing.
-- Require a matching SHA-256 checksum in the release installer. Download errors stop installation instead of silently building main.
-- Replace standalone performance fixtures with [upstream tests and native head-to-head benchmarks](bench/README.md).
+### Features and CLI
+- Inspect a path directly (`mri <path>`), get per-command help (`mri <cmd> --help`) and export filtered tensor inventories with `--json`.
+- Validate Safetensors shard assignments against `model.safetensors.index.json`; reject invalid offsets, duplicate names, unknown GGUF tensor types and malformed headers before reading weights.
+- Add `--check` to `scan` (fail on invalid files or empty inventory) and `diff` (fail on structural changes).
+- Report audit coverage (`full`, `partial`, `none`, `incomplete`) and skipped bytes; fail on invalid layouts or zero coverage; add `--require-full` and `--allow-zero`.
+- Add `mri demo` to run `verify` and `audit` in memory with no model download.
+- Exclude alignment padding from bits per weight, include quantization scales in KV cache estimates, and return `kv_cache_known: false` when dimensions are missing.
+- Require SHA-256 verification in `install.sh` and stop on download errors.
 
-## [0.2.1] — 2026-12-30
+### Performance and security
+- Store 0D-4D tensor shapes inline (`TensorShape`), eliminating per-tensor shape heap allocations (129 total allocations on `qwen25.gguf`, 8.80 ms on 20,000-tensor MoE Safetensors).
+- Stream Safetensors headers, avoid allocating GGUF vocabulary string arrays, map single-file GGUF inspection headers, and append chunks incrementally for buffered `verify`.
+- Add `u32x8` (F32) and `u8x32` (FP8) SIMD unsigned-max kernels alongside `u16x16` (BF16/F16), sort tensors before slicing (`O(T log T)`), coalesce worker results in registers and tune worker reads to 128 KiB (reaching 41.0 GiB/s on Qwen3.5-2B BF16+F32 and 40.4 GiB/s on 512 MiB F32).
+- Switch release builds to LLVM `-O3` with Full LTO (893 KiB binary on macOS ARM64) and assert zero network/exec symbols in CI and release workflows.
+- Validate against Hugging Face Safetensors v0.8.0, llama.cpp `GGUFReader`, PyTorch and native C/Rust/Go tools in [bench/README.md](bench/README.md).
 
-### Fixed
-- **Symlinked Hugging Face model directories (`dir.blood`):** `mri inspect`, `verify`, `vram`, `audit`, `diff`, and `meta` now follow symlinks pointing to model directories.
+## [0.2.1] - 2026-12-30
 
-### Docs
-- Moved canonical repository to [`heves-si/mri`](https://github.com/heves-si/mri).
-- Added real macOS Terminal screenshot and verified `matplotlib` benchmark chart.
+- Follow symlinks pointing to Hugging Face model directories in `dir.blood`.
+- Move canonical repository to `heves-si/mri` and add real macOS terminal screenshot.
 
-## [0.2.0] — 2026-12-29
+## [0.2.0] - 2026-12-29
 
-Performance & weight-health release.
+- Add parallel weight health auditor (`mri audit`) for `BF16`, `F16`, `F32`, `F64`, `F8_E5M2` and `F8_E4M3`.
+- Add parallel recursive cache scanner (`mri scan`).
+- Single-pass Safetensors header parsing with stack-allocated dtype counters and `O(N)` sorted-span overlap verification.
 
-### Added
-- **Parallel branchless SWAR weight health auditor (`mri audit <file|dir>`):**
-  - Scans every float tensor (`BF16`, `F16`, `F32`, `F64`, `F8_E5M2`, `F8_E4M3`) for `NaN`, `Inf`, and all-zero dead tensors using 4×-unrolled 64-bit bit-parallel SWAR kernels (`std.bytes.load_u64_le`) with zero float conversions.
-  - Per-core work-stealing buckets (`std.tasks.par_map_dynamic` + `PoolTasks`) with a reusable 256 KiB L2-resident streaming buffer and cached file descriptor — hitting **26.7 GiB/s median (27.7 GiB/s peak)** on Apple M3 Pro (**38× faster** than Python `safetensors+numpy`, **~3× faster** than single-threaded `clang -O3 -mcpu=native` C) with **0 `unsafe`** and constant RAM.
-- **Parallel recursive model cache scanner (`mri scan <dir>`):**
-  - Discovers and inspects every `.gguf` and `.safetensors` model under a directory tree (e.g. `~/.cache/huggingface/hub`) concurrently across all CPU cores.
-- **Expanded reproducible benchmark suite (`bench/benchmark.sh`):**
-  - Cold-start inspect/verify, 20,000-tensor MoE header verification, and 512 MiB full-payload SWAR audit head-to-head against `clang -O3 -mcpu=native` C and Python `safetensors+numpy`.
+## [0.1.0] - 2026-12-29
 
-### Changed
-- **Single-pass Safetensors header parser (`safetensors.blood`):**
-  - Replaced 3× per-tensor field re-scans with single-pass forward scanning, stack-allocated `[u64; 15]` dtype counters, and an `O(N)` zero-allocation fast path for contiguous span overlap verification — cutting 20,000-tensor MoE header verification to **9.18 ms** (`7.7×` faster than Python `safetensors`) and 904-tensor Qwen3-4B `verify` to **2.51 ms** (`0.47 ms` compute above the macOS OS floor).
-- Release builds now enable **LLVM `-O3` + ThinLTO** (`blood build --release --lto=thin`).
-
-## [0.1.0] — 2026-12-29
-
-Initial public release of `mri`, written from scratch in pure Blood (`v0.0.26`, zero `unsafe`, zero C/FFI).
-
-### Added
-- Zero-load header parsers for Safetensors, GGUF v2/v3, LoRA adapters, and multi-shard Hugging Face directories.
-- Integrity verifier (`mri verify`), GQA KV-cache VRAM estimator (`mri vram`), structural checkpoint diff (`mri diff`), metadata browser (`mri meta`), and `--json` output on every command.
-- Deterministic native LLVM unit tests (`MemFs` + `Stdio.Capture`) + `std.Tape` property-based parser fuzzer.
+- Initial release in pure Blood (`0 unsafe`, zero external dependencies): header parsers for Safetensors, GGUF v2/v3, LoRA adapters and sharded directories, plus `verify`, `vram`, `diff`, `meta` and `--json`.

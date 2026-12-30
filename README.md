@@ -2,7 +2,7 @@
 
 <img src="docs/assets/logo.svg" alt="mri" width="220">
 
-**A zero-dependency scanner and weight auditor for LLM checkpoints, written in pure [Blood](https://blood-lang.org).**
+**Zero-dependency checkpoint inspector and weight auditor for GGUF and Safetensors, written in pure [Blood](https://blood-lang.org).**
 
 [![CI](https://github.com/heves-si/mri/actions/workflows/ci.yml/badge.svg)](https://github.com/heves-si/mri/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/heves-si/mri?color=e11d48)](https://github.com/heves-si/mri/releases)
@@ -10,9 +10,9 @@
 [![Blood 0.0.26](https://img.shields.io/badge/blood-0.0.26-9f1239.svg)](.blood-version)
 [![Zero Unsafe](https://img.shields.io/badge/unsafe-0-10b981.svg)](CONTRIBUTING.md)
 
-[Install](#install) · [Speed](#how-fast-is-it) · [Verify](#check-a-download) · [Inspect & diff](#find-a-tensor-or-compare-revisions) · [Audit](#check-for-bad-training-values) · [VRAM](#estimate-gpu-memory) · [Benchmarks](bench/README.md)
+[Install](#install) · [Benchmarks](#benchmarks) · [Verify](#verify-and-scan) · [Inspect](#inspect-and-diff) · [Audit](#audit-weights) · [VRAM](#estimate-vram) · [CI](#scripts-and-ci)
 
-[**1.91 ms** on Qwen3-4B Safetensors · **3.50 ms** on Qwen2.5 GGUF (151k vocab) · **8.80 ms** on 20k-tensor MoE · **41.0 GiB/s** float audit](bench/README.md#head-to-head-against-native-tools) on Apple M3 Pro
+[**1.91 ms** Qwen3-4B Safetensors · **3.50 ms** Qwen2.5 GGUF (151k vocab) · **8.80 ms** 20k-tensor MoE · **41.0 GiB/s** float audit](bench/README.md#head-to-head-against-native-tools)
 
 <br>
 
@@ -20,114 +20,106 @@
 
 </div>
 
-Check a GGUF, Safetensors or LoRA checkpoint before you load, ship or deploy it. MRI reads the header to verify offsets and shard indexes, list or filter tensors, estimate GPU memory and diff revisions. Run `mri audit` when you also need to scan floating-point weights for NaNs, infinities or zeroed tensors.
+Check a GGUF, Safetensors or LoRA checkpoint before you load, ship or deploy it. MRI reads headers to verify offsets and shard indexes, list or filter tensors, diff revisions and estimate GPU memory. Run `mri audit` to scan floating-point weights for NaNs, infinities and zeroed tensors.
 
-One 877 KB native binary. No Python, GPU, network access or model runtime needed. `mri.main` declares only `{ Env, Fs, Stdio }` (no `.Net`, no `.Process`, `0 unsafe`), and CI verifies zero network or exec symbols in the compiled binary.
+One 893 KiB native binary. No Python, GPU, network access or model runtime. `mri.main` declares only `{ Env, Fs, Stdio }` (no `.Net`, no `.Process`, `0 unsafe`), and CI verifies zero network or exec symbols in every release binary.
 
 ## Install
 
-The installer downloads the [latest release](https://github.com/heves-si/mri/releases/latest), verifies its SHA-256 against the release manifest and installs to `~/.local/bin`. Supports Apple Silicon macOS and Linux (x86-64 / ARM64).
+Installs the latest release to `~/.local/bin` after verifying its SHA-256 against the release manifest (Apple Silicon macOS and Linux x86-64 / ARM64):
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/heves-si/mri/main/install.sh | sh
 export PATH="$HOME/.local/bin:$PATH"
-mri --version
+mri demo
 ```
 
-```sh
-mri scan ~/.cache/huggingface/hub
-mri verify ./checkpoint/
-mri inspect ./model.gguf --tensors --filter attn_q
-mri audit ./model.safetensors
-mri diff ./before/ ./after/
-mri vram ./model.gguf --ctx 8192 --batch 1
-```
+`mri demo` builds a 3-tensor checkpoint in memory and runs `verify` and `audit` without downloading a model.
 
-### Build `main` (0.3.0-dev)
-
-The benchmarks below and `mri demo` are on `main`. Build with the pinned [Blood](https://blood-lang.org) compiler (`mri demo` runs in memory and needs no model download):
+<details>
+<summary>Build from source</summary>
 
 ```sh
 git clone https://github.com/heves-si/mri.git && cd mri
 curl -fsSL https://blood-lang.org/install.sh | sh -s -- --version "$(cat .blood-version)"
 export PATH="$HOME/.blood/bin:$PATH"
 make build
-./mri demo
 ```
 
-## How fast is it?
+</details>
 
-Fresh-process medians from rotated-order runs on an Apple M3 Pro with a warm filesystem cache (60 samples per tool for inspect, 30 for native audit and 20k MoE, 10 for PyTorch; [raw samples and methodology](bench/README.md#head-to-head-against-native-tools)):
+## Benchmarks
 
-| Workload & checkpoint | **mri** (Blood, 877 KB) | Closest native tool | Other tools tested |
+Fresh-process medians from rotated-order runs on Apple M3 Pro with a warm filesystem cache (60 samples per tool for inspect, 30 for native audit and 20k MoE, 10 for PyTorch; [methodology and raw samples](bench/README.md#head-to-head-against-native-tools)):
+
+| Workload | **mri** (893 KiB) | Closest native tool | Other tools tested |
 | --- | ---: | --- | --- |
-| **Safetensors list all**, Qwen3-4B 4-bit (904 tensors, 2.1 GiB) | **1.91 ms** (2.5 MiB) | `stprobe` (Rust): 4.46 ms (2.34×) | `apr` (Rust): 8.84 ms (4.64×) |
-| **Safetensors list all**, Qwen3.5-2B 4-bit (991 tensors, 1.6 GiB) | **2.31 ms** (2.5 MiB) | `stprobe` (Rust): 5.51 ms (2.38×) | `apr` (Rust): 10.14 ms (4.38×) |
-| **Safetensors 20k MoE scale**, 20,000-tensor MoE header | **8.80 ms** (11.4 MiB) | `stprobe` (Rust): 24.77 ms (2.81×, 27 MiB) | `apr` (Rust): 57.02 ms (6.48×, 64 MiB) |
-| **GGUF list all**, Qwen2.5-0.5B Q4_0 (291 tensors, 5.7 MiB hdr / 151k vocab) | **3.50 ms** (p95 4.10, 7.2 MiB) | `gguf-tools` (C, antirez): 3.98 ms (p95 4.56, 6.5 MiB) | `gguf-inspect` 18.1 ms · `gguf-parser` 20.8 ms · `gguf-analyzer` 28.9 ms · `apr` 33.1 ms |
-| **GGUF list all**, SmolLM2-135M (272 tensors, 1.7 MiB hdr) | **2.27 ms** (p95 2.55, 3.7 MiB) | `gguf-tools` (C, antirez): 2.48 ms (p95 3.48, 3.0 MiB) | `gguf-inspect` 7.80 ms · `gguf-analyzer` 12.9 ms · `gguf-parser` 13.5 ms · `apr` 16.2 ms |
-| **Full BF16 weight audit**, SmolLM2-135M (257 MiB, 272 tensors) | **9.51 ms** (4.6 MiB, **26.4 GiB/s**) | `apr validate` (Rust): 186.4 ms (428 MiB, 19.6×) | Python + PyTorch: 929.6 ms (548 MiB, 97.8×) |
-| **BF16+F32 weight audit**, Qwen3.5-2B 4-bit (745 MiB scanned) | **17.75 ms** (5.2 MiB, **41.0 GiB/s**) | n/a | `apr validate` errors on MLX `U32` weights |
-| **Full F32 weight audit**, 512 MiB F32 checkpoint (`u32x8` SIMD) | **12.37 ms** (4.6 MiB, **40.4 GiB/s**) | n/a | Bounded 128 KiB `pread` buffers (no `SIGBUS`) |
+| Safetensors list all: Qwen3-4B 4-bit (904 tensors, 2.1 GiB) | **1.91 ms** (2.5 MiB) | `stprobe` (Rust): 4.46 ms (2.34x) | `apr` (Rust): 8.84 ms |
+| Safetensors list all: Qwen3.5-2B 4-bit (991 tensors, 1.6 GiB) | **2.31 ms** (2.5 MiB) | `stprobe` (Rust): 5.51 ms (2.38x) | `apr` (Rust): 10.14 ms |
+| Safetensors scale: 20,000-tensor MoE header | **8.80 ms** (11.4 MiB) | `stprobe` (Rust): 24.77 ms (2.81x) | `apr` (Rust): 57.02 ms |
+| GGUF list all: Qwen2.5-0.5B Q4_0 (291 tensors, 151k vocab) | **3.50 ms** (p95 4.10) | `gguf-tools` (C): 3.98 ms (p95 4.56) | `gguf-inspect` 18.1 ms · `gguf-parser` 20.8 ms · `gguf-analyzer` 28.9 ms · `apr` 33.1 ms |
+| GGUF list all: SmolLM2-135M (272 tensors, 49k vocab) | **2.27 ms** (p95 2.55) | `gguf-tools` (C): 2.48 ms (p95 3.48) | `gguf-inspect` 7.80 ms · `gguf-analyzer` 12.9 ms · `gguf-parser` 13.5 ms · `apr` 16.2 ms |
+| Full BF16 audit: SmolLM2-135M (257 MiB, 272 tensors) | **9.51 ms** (**26.4 GiB/s**, 4.6 MiB) | `apr validate`: 186.4 ms (19.6x, 428 MiB) | PyTorch: 929.6 ms (97.8x, 548 MiB) |
+| BF16+F32 audit: Qwen3.5-2B 4-bit (745 MiB scanned) | **17.75 ms** (**41.0 GiB/s**, 5.2 MiB) | n/a | `apr validate` fails on MLX `U32` |
 
-**Trade-offs:** On the small 100 KiB header in `stories.gguf` (57 tensors), antirez's C `gguf-tools` is 0.14 ms faster (`2.01 ms` vs `2.15 ms`) and uses ~0.6-0.7 MiB less peak RSS across GGUF files, while MRI also checks alignment, bounds, overlaps and GGML block sizes. On this Mac, `mri --version` alone takes ~1.6 ms min for OS process launch, so listing 904 Safetensors tensors adds ~0.3 ms of compute. See [bench/README.md](bench/README.md) for all six models, `verify` timings and p95 numbers.
+**Trade-offs:** On the small 100 KiB header in `stories.gguf` (57 tensors), antirez's C `gguf-tools` is 0.14 ms faster (`2.01 ms` vs `2.15 ms`) and uses ~0.6-0.7 MiB less peak RSS across GGUF files, while MRI also checks alignment, bounds, overlaps and GGML block sizes. `mri --version` takes ~1.6 ms min for macOS process launch, so listing 904 Safetensors tensors adds ~0.3 ms of compute. Full results, F32 SIMD audit (`40.4 GiB/s`), `verify` timings and upstream conformance checks are in [bench/README.md](bench/README.md).
 
-## Check a download
-
-```sh
-./mri verify ./checkpoint/
-./mri scan ~/.cache/huggingface/hub --check --json > inventory.json
-```
-
-- **One model:** Pass a file or directory to `verify`. Checks tensor sizes, alignment, overlaps, bounds and `model.safetensors.index.json` shard coverage using buffered reads (no `mmap`, so truncated downloads cannot `SIGBUS`).
-- **Several models:** `scan` walks a model cache recursively in parallel across all cores, skipping Git and cache internals.
-
-A valid layout can still contain altered bytes. Compare the file SHA-256 against the publisher's digest when you need cryptographic integrity.
-
-## Find a tensor or compare revisions
+## Verify and scan
 
 ```sh
-./mri ./model.gguf
-./mri meta ./model.gguf --filter tokenizer
-./mri inspect ./model.gguf --filter blk.0. --json | jq '.tensors[] | {name, dtype, shape, bytes}'
-./mri diff ./before/ ./after/ --check --json > changes.json
+mri verify ./checkpoint/
+mri scan ~/.cache/huggingface/hub --check --json > inventory.json
 ```
 
-`--filter` matches a substring. Text shows up to 30 matches by default (`--all` for every match); JSON returns every requested match. `diff` compares tensor names, shapes and dtypes.
+- `verify` checks tensor sizes, alignment, overlaps, bounds and `model.safetensors.index.json` shard coverage using buffered reads (no `mmap`, so truncated downloads cannot `SIGBUS`).
+- `scan` walks a directory recursively across all CPU cores, skipping `.git` and cache internals.
 
-## Check for bad training values
+A valid layout does not prove exact byte equality. Compare the file SHA-256 against the publisher digest when cryptographic verification is needed.
+
+## Inspect and diff
 
 ```sh
-./mri audit ./checkpoint/ --require-full --allow-zero --json > audit.json
+mri ./model.gguf
+mri meta ./model.gguf --filter tokenizer
+mri inspect ./model.gguf --filter blk.0. --json | jq '.tensors[] | {name, dtype, shape, bytes}'
+mri diff ./before/ ./after/ --check --json > changes.json
 ```
 
-Scans `F16`, `BF16`, `F32`, `F64`, `F8_E4M3` and `F8_E5M2` weights across all CPU cores using 4×-unrolled SIMD unsigned-max kernels (`u16x16`, `u32x8`, `u8x32`) and bounded 128 KiB L1d-sized worker reads. Flags NaNs, infinities and all-zero tensors by default (`--allow-zero` keeps the zero count without flagging intentionally zeroed weights).
+`--filter` matches a substring. Text shows up to 30 matches by default (`--all` for all matches); JSON returns every requested match. `diff` compares tensor names, shapes and dtypes.
 
-**Check coverage on quantized models.** On llama.cpp's Stories15M Q4_0 checkpoint, 13 of 57 tensors are supported floats and 44 quantized tensors (18,335,232 bytes) are skipped (`coverage: "partial"`). Pass `--require-full` to fail whenever any weight bytes are skipped. Zero coverage and read errors always fail.
-
-## Estimate GPU memory
+## Audit weights
 
 ```sh
-./mri vram ./checkpoint/ --ctx 32768 --batch 2 --json
+mri audit ./checkpoint/ --require-full --allow-zero --json > audit.json
 ```
 
-Includes stored weights, full-attention KV cache per sequence and a working allowance of 10% of weights plus 256 MiB. Keep `config.json` beside Safetensors weights; if dimensions are missing, MRI reports `kv_cache_known: false` and returns `null` for cache sizes and totals.
+Scans `F16`, `BF16`, `F32`, `F64`, `F8_E4M3` and `F8_E5M2` weights across all CPU cores using SIMD unsigned-max kernels (`u16x16`, `u32x8`, `u8x32`) and bounded 128 KiB per-worker `pread` buffers. Flags NaNs, infinities and all-zero tensors by default (`--allow-zero` keeps the zero count without flagging zero-initialized tensors).
 
-## Use in scripts & CI
+On quantized models (for example Stories15M Q4_0, where 13 of 57 tensors are floats), the default audit can pass with `coverage: "partial"`. Pass `--require-full` to fail whenever any weight bytes are skipped. Zero coverage and read errors always fail.
 
-Run `./mri <command> --help` for options. With `--json`, parse stdout even on failure (`error`, `issues` or `findings`).
+## Estimate VRAM
 
-| Exit | Meaning on `main` |
+```sh
+mri vram ./checkpoint/ --ctx 32768 --batch 2 --json
+```
+
+Totals stored weights, full-attention KV cache per sequence (FP16, Q8_0 and Q4_0) and a workspace allowance of 10% of weights plus 256 MiB. Keep `config.json` beside Safetensors weights; if attention dimensions are missing, MRI reports `kv_cache_known: false` and `null` for cache sizes and totals.
+
+## Scripts and CI
+
+Run `mri <command> --help` for flags. With `--json`, parse stdout on any exit code (`error`, `issues` or `findings`).
+
+| Exit | Meaning |
 | --- | --- |
-| `0` | Command completed and requested checks passed |
-| `1` | Invalid arguments or a file or directory could not be opened |
+| `0` | Command succeeded and requested checks passed |
+| `1` | Invalid arguments or path could not be opened |
 | `2` | Invalid checkpoint, failed audit, or failed `--check` condition |
 
 <details>
-<summary><b>Drop-in GitHub Actions checkpoint gate</b></summary>
+<summary>GitHub Actions checkpoint gate</summary>
 
 ```yaml
-- name: Verify & audit model checkpoint before release
+- name: Verify and audit checkpoint
   run: |
     curl -fsSL https://raw.githubusercontent.com/heves-si/mri/main/install.sh | sh
     export PATH="$HOME/.local/bin:$PATH"
@@ -137,4 +129,4 @@ Run `./mri <command> --help` for options. With `--json`, parse stdout even on fa
 
 </details>
 
-[Upstream compatibility & full benchmarks](bench/README.md) · [Contributing](CONTRIBUTING.md) · [Changelog](CHANGELOG.md) · [MIT license](LICENSE)
+[Benchmarks and upstream compatibility](bench/README.md) · [Contributing](CONTRIBUTING.md) · [Changelog](CHANGELOG.md) · [MIT license](LICENSE)

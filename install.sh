@@ -25,7 +25,7 @@ case "$OS" in
     esac
     ;;
   *)
-    echo "Unsupported OS: $OS — install Blood (https://blood-lang.org) and run: blood build --release --lto=thin -o mri" >&2
+    echo "Unsupported OS: $OS. Install Blood (https://blood-lang.org) and run: blood build --release --lto=full -o mri" >&2
     exit 1
     ;;
 esac
