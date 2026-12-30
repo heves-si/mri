@@ -14,7 +14,36 @@ pub enum FloatKind {
     F64
     F8E5M2
     F8E4M3
+    Quant
     NonFloat
+}
+
+/// Exact GGML quantized super-block scale layout (verified against llama.cpp ggml-common.h).
+@derive(Copy, Eq)
+pub struct QuantSpec {
+    pub block_bytes: u64
+    pub scale_offset: u64
+    pub two_scales: bool
+    pub is_f32: bool
+}
+
+pub fn quant_spec_of(dtype: str) -> QuantSpec {
+    if dtype == "Q4_0" || dtype == "Q1_0" || dtype == "Q2_0" { return QuantSpec { block_bytes: 18, scale_offset: 0, two_scales: false, is_f32: false } }
+    if dtype == "Q4_1" { return QuantSpec { block_bytes: 20, scale_offset: 0, two_scales: true, is_f32: false } }
+    if dtype == "Q5_0" { return QuantSpec { block_bytes: 22, scale_offset: 0, two_scales: false, is_f32: false } }
+    if dtype == "Q5_1" { return QuantSpec { block_bytes: 24, scale_offset: 0, two_scales: true, is_f32: false } }
+    if dtype == "Q8_0" { return QuantSpec { block_bytes: 34, scale_offset: 0, two_scales: false, is_f32: false } }
+    if dtype == "Q8_1" { return QuantSpec { block_bytes: 36, scale_offset: 0, two_scales: true, is_f32: false } }
+    if dtype == "Q2_K" { return QuantSpec { block_bytes: 84, scale_offset: 80, two_scales: true, is_f32: false } }
+    if dtype == "Q3_K" { return QuantSpec { block_bytes: 110, scale_offset: 108, two_scales: false, is_f32: false } }
+    if dtype == "Q4_K" { return QuantSpec { block_bytes: 144, scale_offset: 0, two_scales: true, is_f32: false } }
+    if dtype == "Q5_K" { return QuantSpec { block_bytes: 176, scale_offset: 0, two_scales: true, is_f32: false } }
+    if dtype == "Q6_K" { return QuantSpec { block_bytes: 210, scale_offset: 208, two_scales: false, is_f32: false } }
+    if dtype == "Q8_K" { return QuantSpec { block_bytes: 292, scale_offset: 0, two_scales: false, is_f32: true } }
+    if dtype == "TQ1_0" { return QuantSpec { block_bytes: 54, scale_offset: 52, two_scales: false, is_f32: false } }
+    if dtype == "TQ2_0" { return QuantSpec { block_bytes: 66, scale_offset: 64, two_scales: false, is_f32: false } }
+    if dtype == "PTQ1_0" { return QuantSpec { block_bytes: 28, scale_offset: 26, two_scales: false, is_f32: false } }
+    QuantSpec { block_bytes: 0, scale_offset: 0, two_scales: false, is_f32: false }
 }
 
 pub fn float_kind_of(dtype: str) -> FloatKind {
@@ -24,6 +53,7 @@ pub fn float_kind_of(dtype: str) -> FloatKind {
     if dtype == "F64" { return .F64 }
     if dtype == "F8_E5M2" { return .F8E5M2 }
     if dtype == "F8_E4M3" { return .F8E4M3 }
+    if quant_spec_of(dtype).block_bytes > 0 { return .Quant }
     .NonFloat
 }
 
@@ -53,7 +83,7 @@ priv fn float_masks(kind: FloatKind) -> Masks {
         .F32 => (0x0000_0001_0000_0001, 0x8000_0000, 0x0080_0000, 4),
         .F64 => (1, 0x8000_0000_0000_0000, 0x0010_0000_0000_0000, 8),
         .F8E5M2 => (0x0101_0101_0101_0101, 0x80, 4, 1),
-        .F8E4M3 | .NonFloat => (0x0101_0101_0101_0101, 0x80, 1, 1),
+        .F8E4M3 | .Quant | .NonFloat => (0x0101_0101_0101_0101, 0x80, 1, 1),
     }
     Masks {
         magnitude: (sign - 1) * ones,
@@ -251,10 +281,82 @@ priv fn scan_f8(kind: FloatKind, buf: [u8]) -> SliceStats {
     SliceStats { nan_count: nans, inf_count: infs, any_nonzero: nz, bytes_scanned: buf.len() }
 }
 
+/// Scans IEEE F16/F32 super-block scales (`d`, and `dmin`/`m`/`s` where present)
+/// inside GGML quantized blocks. A single peak-magnitude pass answers both nonzero
+/// and finiteness; non-finite scales are counted only if `peak` hits infinity.
+pub fn scan_quant_scales(spec: QuantSpec, buf: [u8]) -> SliceStats {
+    let stride = spec.block_bytes
+    if stride == 0 || buf.len() < stride {
+        return SliceStats { nan_count: 0, inf_count: 0, any_nonzero: false, bytes_scanned: buf.len() }
+    }
+    let off = spec.scale_offset
+    let limit = buf.len() - (buf.len() % stride)
+    let nans: u64 = 0
+    let infs: u64 = 0
+    if spec.is_f32 {
+        let peak: u32 = 0u32
+        let i: u64 = 0
+        while i < limit {
+            let w = std.bytes.load_u32_le(buf, i + off) & 0x7FFF_FFFFu32
+            if w > peak { peak = w }
+            i += stride
+        }
+        if peak >= 0x7F80_0000u32 {
+            let j: u64 = 0
+            while j < limit {
+                let w = std.bytes.load_u32_le(buf, j + off) & 0x7FFF_FFFFu32
+                if w > 0x7F80_0000u32 { nans += 1 }
+                else if w == 0x7F80_0000u32 { infs += 1 }
+                j += stride
+            }
+        }
+        return SliceStats { nan_count: nans, inf_count: infs, any_nonzero: peak != 0u32, bytes_scanned: buf.len() }
+    }
+    let peak: u16 = 0u16
+    if spec.two_scales {
+        let i: u64 = 0
+        while i < limit {
+            let pair = std.bytes.load_u32_le(buf, i + off)
+            let d0 = (pair & 0x7FFFu32).to_u16()
+            let d1 = ((pair >> 16) & 0x7FFFu32).to_u16()
+            if d0 > peak { peak = d0 }
+            if d1 > peak { peak = d1 }
+            i += stride
+        }
+        if peak >= 0x7C00u16 {
+            let j: u64 = 0
+            while j < limit {
+                let pair = std.bytes.load_u32_le(buf, j + off)
+                let d0 = (pair & 0x7FFFu32).to_u16()
+                let d1 = ((pair >> 16) & 0x7FFFu32).to_u16()
+                if d0 > 0x7C00u16 { nans += 1 } else if d0 == 0x7C00u16 { infs += 1 }
+                if d1 > 0x7C00u16 { nans += 1 } else if d1 == 0x7C00u16 { infs += 1 }
+                j += stride
+            }
+        }
+    } else {
+        let i: u64 = 0
+        while i < limit {
+            let d = std.bytes.load_u16_le(buf, i + off) & 0x7FFFu16
+            if d > peak { peak = d }
+            i += stride
+        }
+        if peak >= 0x7C00u16 {
+            let j: u64 = 0
+            while j < limit {
+                let d = std.bytes.load_u16_le(buf, j + off) & 0x7FFFu16
+                if d > 0x7C00u16 { nans += 1 } else if d == 0x7C00u16 { infs += 1 }
+                j += stride
+            }
+        }
+    }
+    SliceStats { nan_count: nans, inf_count: infs, any_nonzero: peak != 0u16, bytes_scanned: buf.len() }
+}
+
 /// Four independent SIMD accumulators. Only revisit flagged regions,
 /// using exact packed counts even for tensors containing millions of NaNs.
 pub fn scan_float_buffer(kind: FloatKind, buf: [u8]) -> SliceStats {
-    if kind == .NonFloat {
+    if kind == .NonFloat || kind == .Quant {
         return SliceStats { nan_count: 0, inf_count: 0, any_nonzero: true, bytes_scanned: 0 }
     }
     if kind == .BF16 || kind == .F16 { return scan_half(kind, buf) }
@@ -340,6 +442,7 @@ priv struct WorkSlice {
     file_idx: u64
     tensor_idx: u64
     kind: FloatKind
+    qspec: QuantSpec
     abs_offset: u64
     byte_len: u64
 }
@@ -366,6 +469,7 @@ pub struct AuditReport {
     pub path: str
     pub files_audited: u64
     pub float_tensors: u64
+    pub quant_tensors: u64
     pub skipped_tensors: u64
     pub skipped_bytes: u64
     pub bytes_scanned: u64
@@ -457,7 +561,8 @@ priv fn audit_worker(
                     // Incomplete data cannot establish that a tensor is all zero.
                     acc.io_failed = true
                 } else {
-                    let st = scan_float_buffer(w.kind, buf.view_range(start, end))
+                    let view = buf.view_range(start, end)
+                    let st = if w.kind == .Quant { scan_quant_scales(w.qspec, view) } else { scan_float_buffer(w.kind, view) }
                     acc.nan_count += st.nan_count
                     acc.inf_count += st.inf_count
                     if st.any_nonzero { acc.any_nonzero = true }
@@ -476,6 +581,8 @@ pub fn audit_path(path: str, allow_zero: bool) -> AuditReport needs { std.sys.Fs
     let spans: Vec<WorkSlice> = []
     let t_names: Vec<str> = []
     let t_dtypes: Vec<str> = []
+    let n_float_only: u64 = 0
+    let n_quant: u64 = 0
     let skipped: u64 = 0
     let skipped_bytes: u64 = 0
     let total_slices: u64 = 0
@@ -490,11 +597,13 @@ pub fn audit_path(path: str, allow_zero: bool) -> AuditReport needs { std.sys.Fs
         let first = spans.len()
         Vec.drain_with(move summary.tensors) { move t =>
             let kind = float_kind_of(t.dtype)
-            if kind == .NonFloat || t.byte_len == 0 {
+            let qspec = if kind == .Quant { quant_spec_of(t.dtype) } else { QuantSpec { block_bytes: 0, scale_offset: 0, two_scales: false, is_f32: false } }
+            if kind == .NonFloat || t.byte_len == 0 || (kind == .Quant && t.byte_len % qspec.block_bytes != 0) {
                 skipped += 1
                 skipped_bytes += t.byte_len
                 return
             }
+            if kind == .Quant { n_quant += 1 } else { n_float_only += 1 }
             let tidx = t_names.len()
             let abs_off = data_base + t.byte_start
             if spans.len() > first && abs_off < spans[spans.len() - 1].abs_offset {
@@ -506,10 +615,12 @@ pub fn audit_path(path: str, allow_zero: bool) -> AuditReport needs { std.sys.Fs
                 file_idx: fi,
                 tensor_idx: tidx,
                 kind,
+                qspec,
                 abs_offset: abs_off,
                 byte_len: t.byte_len,
             })
-            total_slices += (t.byte_len + AUDIT_SLICE_BYTES - 1) / AUDIT_SLICE_BYTES
+            let step = if kind == .Quant { (AUDIT_SLICE_BYTES / qspec.block_bytes) * qspec.block_bytes } else { AUDIT_SLICE_BYTES }
+            total_slices += (t.byte_len + step - 1) / step
         }
     }
     // Sort T tensors (not S slices) into disk order so large models stay O(T log T).
@@ -524,14 +635,17 @@ pub fn audit_path(path: str, allow_zero: bool) -> AuditReport needs { std.sys.Fs
     let slices: Vec<WorkSlice> = Vec.with_capacity(total_slices)
     for si in 0..spans.len() {
         let sp = spans[si]
+        // Align quantized chunks to an exact multiple of block_bytes so a block is never split.
+        let step = if sp.kind == .Quant { (AUDIT_SLICE_BYTES / sp.qspec.block_bytes) * sp.qspec.block_bytes } else { AUDIT_SLICE_BYTES }
         let off: u64 = 0
         while off < sp.byte_len {
             let rem = sp.byte_len - off
-            let chunk = if rem > AUDIT_SLICE_BYTES { AUDIT_SLICE_BYTES } else { rem }
+            let chunk = if rem > step { step } else { rem }
             slices.push(WorkSlice {
                 file_idx: sp.file_idx,
                 tensor_idx: sp.tensor_idx,
                 kind: sp.kind,
+                qspec: sp.qspec,
                 abs_offset: sp.abs_offset + off,
                 byte_len: chunk,
             })
@@ -603,7 +717,8 @@ pub fn audit_path(path: str, allow_zero: bool) -> AuditReport needs { std.sys.Fs
     AuditReport {
         path: path.clone(),
         files_audited: checkpoint.files.len(),
-        float_tensors: n_float,
+        float_tensors: n_float_only,
+        quant_tensors: n_quant,
         skipped_tensors: skipped,
         skipped_bytes,
         bytes_scanned,
@@ -622,21 +737,25 @@ pub fn audit_clean(r: AuditReport) -> bool {
 
 pub fn format_audit_text(r: AuditReport) -> str {
     let out = std.bytes.Bytes.new()
-    out.push_str("Weight Health Audit — ${r.path}\n")
+    out.push_str("Weight Health Audit: ${r.path}\n")
     out.push_str("  Files Audited : ${r.files_audited}\n")
-    out.push_str("  Float Tensors : ${r.float_tensors} scanned (${r.skipped_tensors} unsupported or empty skipped)\n")
+    if r.quant_tensors > 0 {
+        out.push_str("  Tensors       : ${r.float_tensors} float + ${r.quant_tensors} quant-scale scanned (${r.skipped_tensors} skipped)\n")
+    } else {
+        out.push_str("  Float Tensors : ${r.float_tensors} scanned (${r.skipped_tensors} unsupported or empty skipped)\n")
+    }
     out.push_str("  Data Scanned  : ${fmt_bytes(r.bytes_scanned)}\n")
     if r.skipped_bytes > 0 {
-        out.push_str("  Data Skipped  : ${fmt_bytes(r.skipped_bytes)} (quantized, integer or unsupported weights)\n")
+        out.push_str("  Data Skipped  : ${fmt_bytes(r.skipped_bytes)} (packed integer or unsupported weights)\n")
     }
     out.push_str("  NaN Weights   : ${r.total_nans}\n")
     out.push_str("  Inf Weights   : ${r.total_infs}\n")
     let policy = if r.allow_zero { " (allowed)" } else { "" }
     out.push_str("  Zero Tensors  : ${r.zero_tensors}$policy\n")
-    if r.float_tensors == 0 {
-        out.push_str("\nHealth          : INCONCLUSIVE (no supported float weights)\n")
+    if r.float_tensors == 0 && r.quant_tensors == 0 {
+        out.push_str("\nHealth          : INCONCLUSIVE (no supported float or quant-scale weights)\n")
     } else if audit_clean(r) && r.skipped_bytes > 0 {
-        out.push_str("\nHealth          : PARTIAL (scanned floats passed, other weights unchecked)\n")
+        out.push_str("\nHealth          : PARTIAL (scanned weights passed, remaining weights unchecked)\n")
     } else if audit_clean(r) {
         out.push_str("\nHealth          : CLEAN (no findings in scanned weights)\n")
     } else {
@@ -661,6 +780,7 @@ pub fn format_audit_json(r: AuditReport, require_full: bool) -> str {
     out.push_str("  \"path\": \"${json_escape(r.path)}\",\n")
     out.push_str("  \"files_audited\": ${r.files_audited},\n")
     out.push_str("  \"float_tensors\": ${r.float_tensors},\n")
+    out.push_str("  \"quant_tensors\": ${r.quant_tensors},\n")
     out.push_str("  \"skipped_tensors\": ${r.skipped_tensors},\n")
     out.push_str("  \"skipped_bytes\": ${r.skipped_bytes},\n")
     let coverage = if r.io_errors > 0 { "incomplete" } else if r.bytes_scanned == 0 { "none" } else if r.skipped_bytes > 0 { "partial" } else { "full" }

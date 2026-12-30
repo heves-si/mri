@@ -526,3 +526,46 @@ test "inline shapes preserve 5D tensors and SIMD f32/fp8 scanners match scalar r
     assert e5_1.nan_count == 2 && e5_1.inf_count == 2 && e5_1.any_nonzero
     assert e4_1.nan_count == 2 && e4_1.inf_count == 0 && e4_1.any_nonzero
 }
+
+test "quantized GGML block-scale auditor detects NaN, Inf, and all-zero scales" {
+    // Q4_0: 2 blocks (36 bytes), f16 scale at offset 0 of each 18-byte block
+    let q40: Vec<u8> = Vec.with_capacity(36)
+    for _ in 0..36 { q40.push(0u8) }
+    let z = scan_quant_scales(quant_spec_of("Q4_0"), q40.view_of())
+    assert z.nan_count == 0 && z.inf_count == 0 && !z.any_nonzero
+    // Block 0 scale = +Inf (0x7C00), Block 1 scale = qNaN (0x7E00)
+    q40[0] = 0x00u8; q40[1] = 0x7Cu8
+    q40[18] = 0x00u8; q40[19] = 0x7Eu8
+    let b40 = scan_quant_scales(quant_spec_of("Q4_0"), q40.view_of())
+    assert b40.nan_count == 1 && b40.inf_count == 1 && b40.any_nonzero
+
+    // Q4_K: 1 block (144 bytes), two f16 scales (d at 0, dmin at 2)
+    let q4k: Vec<u8> = Vec.with_capacity(144)
+    for _ in 0..144 { q4k.push(0u8) }
+    q4k[0] = 0x00u8; q4k[1] = 0x3Cu8 // d = 1.0
+    q4k[2] = 0x01u8; q4k[3] = 0x7Eu8 // dmin = NaN
+    let b4k = scan_quant_scales(quant_spec_of("Q4_K"), q4k.view_of())
+    assert b4k.nan_count == 1 && b4k.inf_count == 0 && b4k.any_nonzero
+
+    // Q6_K: 1 block (210 bytes), f16 d at offset 208
+    let q6k: Vec<u8> = Vec.with_capacity(210)
+    for _ in 0..210 { q6k.push(0u8) }
+    q6k[208] = 0x00u8; q6k[209] = 0xFCu8 // d = -Inf
+    let b6k = scan_quant_scales(quant_spec_of("Q6_K"), q6k.view_of())
+    assert b6k.nan_count == 0 && b6k.inf_count == 1 && b6k.any_nonzero
+
+    // Q2_K: 1 block (84 bytes), f16 d at 80, dmin at 82
+    let q2k: Vec<u8> = Vec.with_capacity(84)
+    for _ in 0..84 { q2k.push(0u8) }
+    q2k[80] = 0x00u8; q2k[81] = 0x7Eu8 // d = NaN
+    q2k[82] = 0x00u8; q2k[83] = 0x7Cu8 // dmin = +Inf
+    let b2k = scan_quant_scales(quant_spec_of("Q2_K"), q2k.view_of())
+    assert b2k.nan_count == 1 && b2k.inf_count == 1 && b2k.any_nonzero
+
+    // Q8_K: 1 block (292 bytes), f32 d at offset 0
+    let q8k: Vec<u8> = Vec.with_capacity(292)
+    for _ in 0..292 { q8k.push(0u8) }
+    q8k[2] = 0xC0u8; q8k[3] = 0x7Fu8 // f32 qNaN
+    let b8k = scan_quant_scales(quant_spec_of("Q8_K"), q8k.view_of())
+    assert b8k.nan_count == 1 && b8k.inf_count == 0 && b8k.any_nonzero
+}

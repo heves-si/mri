@@ -2,6 +2,12 @@
 
 All notable changes to `mri` are documented in this file.
 
+## [0.3.1] - 2026-12-30
+
+- Audit IEEE `F16`/`F32` super-block scales (`d`, `dmin`, `m`, `s`) across 17 GGML quantized formats (`Q4_0`, `Q4_1`, `Q5_0`, `Q5_1`, `Q8_0`, `Q8_1`, `Q2_K`, `Q3_K`, `Q4_K`, `Q5_K`, `Q6_K`, `Q8_K`, `TQ1_0`, `TQ2_0`, `Q1_0`, `Q2_0`, `PTQ1_0`) with block-aligned worker slices, giving 100% coverage (`0 skipped`) on quantized GGUF checkpoints at up to 32 GiB/s (12.3 ms for 403 MiB Qwen2.5-0.5B).
+- Reuse sorted tensor index order (`name_order`) from duplicate-key validation and pre-allocate Safetensors header reads in a single buffer, cutting 20,000-tensor MoE inspect to 6.6 ms (8.7 MiB RSS, 3.5x faster than `stprobe`) and Qwen2.5 GGUF inspect to 2.6 ms.
+- Publish Homebrew tap (`brew install heves-si/tap/mri`) tested on macOS and Linux.
+
 ## [0.3.0] - 2026-12-30
 
 ### Features and CLI

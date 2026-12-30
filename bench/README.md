@@ -63,6 +63,9 @@ Commands: `mri inspect <file> --all`, `gguf-tools show <file>`, `gguf-inspect --
 | `qwen.safetensors` (partial BF16) | 251,784,192 B (240.1 MiB) | **7.83 ms** (p95 10.04, 4.9 MiB) | **29.9 GiB/s** | *(exits 5 on U32 weights)* | n/a |
 | `qwen35.safetensors` (partial BF16+F32) | 781,510,848 B (745.3 MiB) | **17.75 ms** (p95 27.65, 5.2 MiB) | **41.0 GiB/s** | *(exits 5 on U32 weights)* | n/a |
 | `f32_512m.safetensors` (full 100% F32) | 536,870,912 B (512.0 MiB) | **12.37 ms** (p95 21.19, 4.6 MiB) | **40.4 GiB/s** | n/a | n/a |
+| `stories.gguf` (full 100%: 13 F32 + 44 Q4_0) | 18,350,208 B (17.5 MiB) | **2.9 ms** (6.5 MiB) | 5.9 GiB/s | 59.4 ms (116.9 MiB, 20.4x slower) | n/a |
+| `smol.gguf` (full 100%: 61 F32 + 211 Q4_K/Q5_0) | 103,668,480 B (98.9 MiB) | **5.0 ms** (6.6 MiB) | **19.3 GiB/s** | 12.5 ms (22.1 MiB, 2.5x slower) | n/a |
+| `qwen25.gguf` (full 100%: 121 F32 + 170 Q4_0/Q8_0) | 422,782,464 B (403.2 MiB) | **12.3 ms** (14.8 MiB) | **32.0 GiB/s** | 27.1 ms (36.3 MiB, 2.2x slower) | n/a |
 
 Throughput divides scanned weight bytes by median end-to-end wall time (including process startup, header parse, I/O and JSON output). `mri audit` sorts tensors before slicing (`O(T log T)`), coalesces per-tensor worker results in registers and uses bounded 128 KiB `pread` worker buffers (no `mmap`) so truncated files return clean I/O errors instead of `SIGBUS`. `mri` and `apr validate` ran 30 rotated samples each on `smol.safetensors`; PyTorch ran 10 samples; `qwen` and `qwen35` ran 50 samples each; `f32_512m` ran 40 rotated samples.
 

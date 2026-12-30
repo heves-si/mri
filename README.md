@@ -12,7 +12,7 @@
 
 [Install](#install) · [Benchmarks](#benchmarks) · [Verify](#verify-and-scan) · [Inspect](#inspect-and-diff) · [Audit](#audit-weights) · [VRAM](#estimate-vram) · [CI](#scripts-and-ci)
 
-[**1.91 ms** Qwen3-4B Safetensors · **3.50 ms** Qwen2.5 GGUF (151k vocab) · **8.80 ms** 20k-tensor MoE · **41.0 GiB/s** float audit](bench/README.md#head-to-head-against-native-tools)
+[**1.91 ms** Qwen3-4B Safetensors · **2.6 ms** Qwen2.5 GGUF (151k vocab) · **6.6 ms** 20k-tensor MoE · **41.0 GiB/s** float & GGUF quant audit](bench/README.md#head-to-head-against-native-tools)
 
 <br>
 
@@ -20,7 +20,7 @@
 
 </div>
 
-Check a GGUF, Safetensors or LoRA checkpoint before you load, ship or deploy it. MRI reads headers to verify offsets and shard indexes, list or filter tensors, diff revisions and estimate GPU memory. Run `mri audit` to scan floating-point weights for NaNs, infinities and zeroed tensors.
+Check a GGUF, Safetensors or LoRA checkpoint before you load, ship or deploy it. MRI reads headers to verify offsets and shard indexes, list or filter tensors, diff revisions and estimate GPU memory. Run `mri audit` to scan floating-point weights and GGML quantized super-block scales for NaNs, infinities and zeroed tensors.
 
 One 893 KiB native binary. No Python, GPU, network access or model runtime. `mri.main` declares only `{ Env, Fs, Stdio }` (no `.Net`, no `.Process`, `0 unsafe`), and CI verifies zero network or exec symbols in every release binary.
 
@@ -63,10 +63,11 @@ Fresh-process medians from rotated-order runs on Apple M3 Pro with a warm filesy
 | --- | ---: | --- | --- |
 | Safetensors list all: Qwen3-4B 4-bit (904 tensors, 2.1 GiB) | **1.91 ms** (2.5 MiB) | `stprobe` (Rust): 4.46 ms (2.34x) | `apr` (Rust): 8.84 ms |
 | Safetensors list all: Qwen3.5-2B 4-bit (991 tensors, 1.6 GiB) | **2.31 ms** (2.5 MiB) | `stprobe` (Rust): 5.51 ms (2.38x) | `apr` (Rust): 10.14 ms |
-| Safetensors scale: 20,000-tensor MoE header | **8.80 ms** (11.4 MiB) | `stprobe` (Rust): 24.77 ms (2.81x) | `apr` (Rust): 57.02 ms |
-| GGUF list all: Qwen2.5-0.5B Q4_0 (291 tensors, 151k vocab) | **3.50 ms** (p95 4.10) | `gguf-tools` (C): 3.98 ms (p95 4.56) | `gguf-inspect` 18.1 ms · `gguf-parser` 20.8 ms · `gguf-analyzer` 28.9 ms · `apr` 33.1 ms |
+| Safetensors scale: 20,000-tensor MoE header | **6.6 ms** (8.7 MiB) | `stprobe` (Rust): 23.4 ms (3.5x, 27 MiB) | `apr` (Rust): 57.0 ms |
+| GGUF list all: Qwen2.5-0.5B Q4_0 (291 tensors, 151k vocab) | **2.6 ms** (7.2 MiB) | `gguf-tools` (C): 3.2 ms (6.5 MiB) | `gguf-inspect` 18.1 ms · `gguf-parser` 20.8 ms · `gguf-analyzer` 28.9 ms · `apr` 33.1 ms |
 | GGUF list all: SmolLM2-135M (272 tensors, 49k vocab) | **2.27 ms** (p95 2.55) | `gguf-tools` (C): 2.48 ms (p95 3.48) | `gguf-inspect` 7.80 ms · `gguf-analyzer` 12.9 ms · `gguf-parser` 13.5 ms · `apr` 16.2 ms |
 | Full BF16 audit: SmolLM2-135M (257 MiB, 272 tensors) | **9.51 ms** (**26.4 GiB/s**, 4.6 MiB) | `apr validate`: 186.4 ms (19.6x, 428 MiB) | PyTorch: 929.6 ms (97.8x, 548 MiB) |
+| Full quantized GGUF audit: Qwen2.5-0.5B Q4_0/Q8_0 (403 MiB, 291/291 tensors) | **12.3 ms** (**32.0 GiB/s**, 14.8 MiB) | `apr validate`: 27.1 ms (2.2x, 36.3 MiB) | 100% coverage (`0 skipped`) |
 | BF16+F32 audit: Qwen3.5-2B 4-bit (745 MiB scanned) | **17.75 ms** (**41.0 GiB/s**, 5.2 MiB) | n/a | `apr validate` fails on MLX `U32` |
 
 **Trade-offs:** On the small 100 KiB header in `stories.gguf` (57 tensors), antirez's C `gguf-tools` is 0.14 ms faster (`2.01 ms` vs `2.15 ms`) and uses ~0.6-0.7 MiB less peak RSS across GGUF files, while MRI also checks alignment, bounds, overlaps and GGML block sizes. `mri --version` takes ~1.6 ms min for macOS process launch, so listing 904 Safetensors tensors adds ~0.3 ms of compute. Full results, F32 SIMD audit (`40.4 GiB/s`), `verify` timings and upstream conformance checks are in [bench/README.md](bench/README.md).
@@ -100,9 +101,9 @@ mri diff ./before/ ./after/ --check --json > changes.json
 mri audit ./checkpoint/ --require-full --allow-zero --json > audit.json
 ```
 
-Scans `F16`, `BF16`, `F32`, `F64`, `F8_E4M3` and `F8_E5M2` weights across all CPU cores using SIMD unsigned-max kernels (`u16x16`, `u32x8`, `u8x32`) and bounded 128 KiB per-worker `pread` buffers. Flags NaNs, infinities and all-zero tensors by default (`--allow-zero` keeps the zero count without flagging zero-initialized tensors).
+Scans `F16`, `BF16`, `F32`, `F64`, `F8_E4M3` and `F8_E5M2` weights using SIMD unsigned-max kernels (`u16x16`, `u32x8`, `u8x32`), plus IEEE `F16`/`F32` super-block scales (`d`, `dmin`, `m`, `s`) across 17 GGML quantized formats (`Q4_0`, `Q4_1`, `Q5_0`, `Q5_1`, `Q8_0`, `Q8_1`, `Q2_K`, `Q3_K`, `Q4_K`, `Q5_K`, `Q6_K`, `Q8_K`, `TQ1_0`, `TQ2_0`, `Q1_0`, `Q2_0`, `PTQ1_0`), using bounded 128 KiB per-worker `pread` buffers. Flags NaNs, infinities and all-zero tensors by default (`--allow-zero` keeps the zero count without flagging zero-initialized tensors).
 
-On quantized models (for example Stories15M Q4_0, where 13 of 57 tensors are floats), the default audit can pass with `coverage: "partial"`. Pass `--require-full` to fail whenever any weight bytes are skipped. Zero coverage and read errors always fail.
+On quantized GGUF checkpoints like Qwen2.5-0.5B (`Q4_0`/`Q8_0`), SmolLM2 (`Q4_K`/`Q5_0`) and Stories15M (`Q4_0`), `mri audit --require-full` reaches 100% tensor coverage (`0 skipped`). On MLX Safetensors checkpoints containing packed `U32` integer weights, the default audit reports `coverage: "partial"`; pass `--require-full` to fail whenever any bytes are skipped. Zero coverage and read errors always fail.
 
 ## Estimate VRAM
 
