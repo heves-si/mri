@@ -29,10 +29,11 @@ jobs:
       - name: Run native LLVM test suite (MemFs + property tests)
         run: blood test --engine native .
 
-      - name: Build release binary (LLVM -O3 + ThinLTO)
+      - name: Build release binary (LLVM -O3 + Full LTO) and verify zero-network seal
         run: |
-          blood build --release --lto=thin -o ./mri
+          blood build --release --lto=full -o ./mri
           ls -lh ./mri
+          ! nm -u ./mri | grep -iE '\b(socket|connect|sendto|recvfrom|getaddrinfo|posix_spawn|execve|system|popen)\b'
           ./mri --version
           ./mri --help
           ./mri demo

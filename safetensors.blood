@@ -5,7 +5,7 @@ namespace mri
 pub struct TensorInfo {
     pub name: str
     pub dtype: str
-    pub shape: Vec<u64>
+    pub shape: TensorShape
     pub num_params: u64
     pub byte_start: u64
     pub byte_end: u64
@@ -231,7 +231,7 @@ pub fn parse_safetensors_header(
 
         // Pull consumes each value once. Match keys in place, including escaped JSON keys.
         let dtype = ""
-        let shape: Vec<u64> = Vec.with_capacity(2)
+        let shape = shape_new()
         let elems: u64 = 1
         let has_shape = false
         let b_start: u64 = 0
@@ -248,7 +248,7 @@ pub fn parse_safetensors_header(
                 reader.enter_array() catch { _ => fail .InvalidTensor }
                 while (reader.next_elem_kind() catch { _ => fail .InvalidTensor }) is .Some(_) {
                     let d = reader.read_u64() catch { _ => fail .InvalidTensor }
-                    shape.push(d)
+                    shape_push(mut shape, d)
                     elems = elems.checked_mul(d) catch { _ => fail .InvalidTensor }
                 }
             } else if std.json.key_eq(fk, "data_offsets") {
@@ -294,8 +294,8 @@ pub fn parse_safetensors_header(
         total_params = total_params.checked_add(elems) catch { _ => fail .InvalidTensor }
         if key.contains("lora_a") || key.contains("lora_A") {
             lora_a_count += 1
-            if lora_rank == 0 && shape.len() == 2 {
-                lora_rank = if shape[0] < shape[1] { shape[0] } else { shape[1] }
+            if lora_rank == 0 && shape.len == 2 {
+                lora_rank = if shape.dims[0] < shape.dims[1] { shape.dims[0] } else { shape.dims[1] }
             }
         }
 

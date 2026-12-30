@@ -125,13 +125,141 @@ priv fn scan_half(kind: FloatKind, buf: [u8]) -> SliceStats {
     SliceStats { nan_count: nans, inf_count: infs, any_nonzero: nz, bytes_scanned: buf.len() }
 }
 
-/// Four independent SIMD accumulators. Only revisit flagged 4 KiB regions,
+/// For 32-bit IEEE floats, unsigned max magnitude over 16 KiB blocks answers
+/// both nonzero and finiteness in a single SIMD accumulator.
+@overflow(wrap)
+priv fn scan_f32(buf: [u8]) -> SliceStats {
+    let infinity: u32 = 0x7F80_0000u32
+    let mask = std.simd.u32x8.splat(0x7FFF_FFFFu32)
+    let threshold = std.simd.u32x8.splat(infinity)
+    let zero = std.simd.u32x8.splat(0u32)
+    let one = std.simd.u32x8.splat(1u32)
+    let nz = false
+    let nans: u64 = 0
+    let infs: u64 = 0
+    let i: u64 = 0
+    let end = buf.len() - buf.len() % 128
+    while i < end {
+        let start = i
+        let limit = if end - i > 16384 { i + 16384 } else { end }
+        let m0 = zero
+        let m1 = zero
+        let m2 = zero
+        let m3 = zero
+        while i < limit {
+            let line = buf[i..i + 128]
+            let a = std.simd.u32x8.load(line, 0) & mask
+            let b = std.simd.u32x8.load(line, 32) & mask
+            let c = std.simd.u32x8.load(line, 64) & mask
+            let d = std.simd.u32x8.load(line, 96) & mask
+            m0 = std.simd.u32x8.select(a > m0, a, m0)
+            m1 = std.simd.u32x8.select(b > m1, b, m1)
+            m2 = std.simd.u32x8.select(c > m2, c, m2)
+            m3 = std.simd.u32x8.select(d > m3, d, m3)
+            i += 128
+        }
+        let left = std.simd.u32x8.select(m0 > m1, m0, m1)
+        let right = std.simd.u32x8.select(m2 > m3, m2, m3)
+        let peak = std.simd.u32x8.select(left > right, left, right)
+        if std.simd.boolx8.any(peak != zero) { nz = true }
+        if std.simd.boolx8.any(peak >= threshold) {
+            let ns = zero
+            let ins = zero
+            let j = start
+            while j < limit {
+                let w = std.simd.u32x8.load(buf, j) & mask
+                ns = ns + std.simd.u32x8.select(w > threshold, one, zero)
+                ins = ins + std.simd.u32x8.select(w == threshold, one, zero)
+                j += 32
+            }
+            nans += std.simd.u32x8.reduce_add(ns).to_u64()
+            infs += std.simd.u32x8.reduce_add(ins).to_u64()
+        }
+    }
+    while i + 4 <= buf.len() {
+        let w = std.bytes.load_u32_le(buf, i) & 0x7FFF_FFFFu32
+        if w != 0u32 { nz = true }
+        if w > infinity { nans += 1 }
+        if w == infinity { infs += 1 }
+        i += 4
+    }
+    SliceStats { nan_count: nans, inf_count: infs, any_nonzero: nz, bytes_scanned: buf.len() }
+}
+
+/// For 8-bit FP8 formats (E5M2 and E4M3FN), scan 128 weights per iteration
+/// with 32-lane unsigned max; E4M3FN encodes NaN at ±0x7F and has no infinity.
+@overflow(wrap)
+priv fn scan_f8(kind: FloatKind, buf: [u8]) -> SliceStats {
+    let e4m3 = kind == .F8E4M3
+    let limit_val: u8 = if e4m3 { 0x7Fu8 } else { 0x7Cu8 }
+    let mask = std.simd.u8x32.splat(0x7Fu8)
+    let threshold = std.simd.u8x32.splat(limit_val)
+    let zero = std.simd.u8x32.splat(0u8)
+    let nz = false
+    let nans: u64 = 0
+    let infs: u64 = 0
+    let i: u64 = 0
+    let end = buf.len() - buf.len() % 128
+    while i < end {
+        let start = i
+        let limit = if end - i > 16384 { i + 16384 } else { end }
+        let m0 = zero
+        let m1 = zero
+        let m2 = zero
+        let m3 = zero
+        while i < limit {
+            let line = buf[i..i + 128]
+            let a = std.simd.u8x32.load(line, 0) & mask
+            let b = std.simd.u8x32.load(line, 32) & mask
+            let c = std.simd.u8x32.load(line, 64) & mask
+            let d = std.simd.u8x32.load(line, 96) & mask
+            m0 = std.simd.u8x32.select(a > m0, a, m0)
+            m1 = std.simd.u8x32.select(b > m1, b, m1)
+            m2 = std.simd.u8x32.select(c > m2, c, m2)
+            m3 = std.simd.u8x32.select(d > m3, d, m3)
+            i += 128
+        }
+        let left = std.simd.u8x32.select(m0 > m1, m0, m1)
+        let right = std.simd.u8x32.select(m2 > m3, m2, m3)
+        let peak = std.simd.u8x32.select(left > right, left, right)
+        if std.simd.boolx32.any(peak != zero) { nz = true }
+        if std.simd.boolx32.any(peak >= threshold) {
+            let j = start
+            while j < limit {
+                let w = std.simd.u8x32.load(buf, j) & mask
+                if e4m3 {
+                    nans += std.simd.boolx32.bitmask(w == threshold).popcount().to_u64()
+                } else {
+                    nans += std.simd.boolx32.bitmask(w > threshold).popcount().to_u64()
+                    infs += std.simd.boolx32.bitmask(w == threshold).popcount().to_u64()
+                }
+                j += 32
+            }
+        }
+    }
+    while i < buf.len() {
+        let w = buf[i] & 0x7Fu8
+        if w != 0u8 { nz = true }
+        if e4m3 {
+            if w == 0x7Fu8 { nans += 1 }
+        } else {
+            if w > 0x7Cu8 { nans += 1 }
+            if w == 0x7Cu8 { infs += 1 }
+        }
+        i += 1
+    }
+    SliceStats { nan_count: nans, inf_count: infs, any_nonzero: nz, bytes_scanned: buf.len() }
+}
+
+/// Four independent SIMD accumulators. Only revisit flagged regions,
 /// using exact packed counts even for tensors containing millions of NaNs.
 pub fn scan_float_buffer(kind: FloatKind, buf: [u8]) -> SliceStats {
     if kind == .NonFloat {
         return SliceStats { nan_count: 0, inf_count: 0, any_nonzero: true, bytes_scanned: 0 }
     }
     if kind == .BF16 || kind == .F16 { return scan_half(kind, buf) }
+    if kind == .F32 { return scan_f32(buf) }
+    if kind == .F8E5M2 || kind == .F8E4M3 { return scan_f8(kind, buf) }
     let m = float_masks(kind)
     let sign = ~m.magnitude
     let mask = std.simd.u64x4.splat(m.magnitude)
@@ -259,7 +387,7 @@ priv struct ReadPlan {
 // Merge adjacent slices into one bounded pread, retaining each tensor's
 // dtype and boundaries. Never include a gap, padding or an integer tensor.
 priv fn plan_reads(slices: [WorkSlice]) -> Vec<ReadPlan> {
-    let reads: Vec<ReadPlan> = []
+    let reads: Vec<ReadPlan> = Vec.with_capacity(slices.len())
     let i: u64 = 0
     while i < slices.len() {
         let first = i
@@ -280,14 +408,20 @@ priv fn plan_reads(slices: [WorkSlice]) -> Vec<ReadPlan> {
 }
 
 // Workers claim consecutive reads as they finish. Reuse a single descriptor
-// and buffer per worker, even when a checkpoint spans thousands of slices.
+// and buffer per worker, and coalesce consecutive slices of the same tensor
+// in registers before pushing to `out`.
 priv fn audit_worker(
     files: [str], slices: [WorkSlice], reads: [ReadPlan], cursor: std.sync.Atomic<u64>, batch: u64,
 ) -> Vec<SliceResult> needs { std.sys.Fs } {
-    let out: Vec<SliceResult> = []
+    let out: Vec<SliceResult> = Vec.with_capacity(64)
     let buf = std.bytes.Bytes.with_capacity(AUDIT_SLICE_BYTES)
     let cur_file = files.len()
     let cur_fd: Option<std.os.Fd> = .None
+    let have_acc = false
+    let acc = SliceResult {
+        tensor_idx: 0, nan_count: 0, inf_count: 0,
+        any_nonzero: false, bytes_scanned: 0, io_failed: false,
+    }
 
     loop {
         let base = cursor.fetch_add(batch, .Relaxed)
@@ -311,33 +445,40 @@ priv fn audit_worker(
                 let w = slices[i]
                 let start = w.abs_offset - head.abs_offset
                 let end = start + w.byte_len
+                if !have_acc || acc.tensor_idx != w.tensor_idx {
+                    if have_acc { out.push(acc) }
+                    have_acc = true
+                    acc = SliceResult {
+                        tensor_idx: w.tensor_idx, nan_count: 0, inf_count: 0,
+                        any_nonzero: false, bytes_scanned: 0, io_failed: false,
+                    }
+                }
                 if end > got {
                     // Incomplete data cannot establish that a tensor is all zero.
-                    out.push(SliceResult {
-                        tensor_idx: w.tensor_idx, nan_count: 0, inf_count: 0,
-                        any_nonzero: false, bytes_scanned: 0, io_failed: true,
-                    })
+                    acc.io_failed = true
                 } else {
                     let st = scan_float_buffer(w.kind, buf.view_range(start, end))
-                    out.push(SliceResult {
-                        tensor_idx: w.tensor_idx, nan_count: st.nan_count, inf_count: st.inf_count,
-                        any_nonzero: st.any_nonzero, bytes_scanned: st.bytes_scanned, io_failed: false,
-                    })
+                    acc.nan_count += st.nan_count
+                    acc.inf_count += st.inf_count
+                    if st.any_nonzero { acc.any_nonzero = true }
+                    acc.bytes_scanned += st.bytes_scanned
                 }
             }
         }
     }
+    if have_acc { out.push(acc) }
     if move cur_fd is .Some(last_fd) { std.sys.Fs.close_quiet(move last_fd) }
     out
 }
 
 pub fn audit_path(path: str, allow_zero: bool) -> AuditReport needs { std.sys.Fs, std.tasks.Tasks } fails { std.sys.IoError, ParseErr } {
     let checkpoint = resolve_weight_files(path)?
-    let slices: Vec<WorkSlice> = []
+    let spans: Vec<WorkSlice> = []
     let t_names: Vec<str> = []
     let t_dtypes: Vec<str> = []
     let skipped: u64 = 0
     let skipped_bytes: u64 = 0
+    let total_slices: u64 = 0
 
     let ordered = true
     for fi in 0..checkpoint.files.len() {
@@ -346,7 +487,7 @@ pub fn audit_path(path: str, allow_zero: bool) -> AuditReport needs { std.sys.Fs
         // far larger than the file itself.
         if !summary.issues.is_empty() { fail .InvalidTensor }
         let data_base = summary.header_bytes
-        let first = slices.len()
+        let first = spans.len()
         Vec.drain_with(move summary.tensors) { move t =>
             let kind = float_kind_of(t.dtype)
             if kind == .NonFloat || t.byte_len == 0 {
@@ -355,33 +496,46 @@ pub fn audit_path(path: str, allow_zero: bool) -> AuditReport needs { std.sys.Fs
                 return
             }
             let tidx = t_names.len()
-            if slices.len() > first && data_base + t.byte_start < slices[slices.len() - 1].abs_offset {
+            let abs_off = data_base + t.byte_start
+            if spans.len() > first && abs_off < spans[spans.len() - 1].abs_offset {
                 ordered = false
             }
             t_names.push(move t.name)
             t_dtypes.push(move t.dtype)
-            let off: u64 = 0
-            while off < t.byte_len {
-                let rem = t.byte_len - off
-                let chunk = if rem > AUDIT_SLICE_BYTES { AUDIT_SLICE_BYTES } else { rem }
-                slices.push(WorkSlice {
-                    file_idx: fi,
-                    tensor_idx: tidx,
-                    kind,
-                    abs_offset: data_base + t.byte_start + off,
-                    byte_len: chunk,
-                })
-                off += chunk
-            }
+            spans.push(WorkSlice {
+                file_idx: fi,
+                tensor_idx: tidx,
+                kind,
+                abs_offset: abs_off,
+                byte_len: t.byte_len,
+            })
+            total_slices += (t.byte_len + AUDIT_SLICE_BYTES - 1) / AUDIT_SLICE_BYTES
         }
     }
-    // MLX often writes descriptors in name order. Restore disk order
-    // for batching while keeping tensor_idx in original report order.
+    // Sort T tensors (not S slices) into disk order so large models stay O(T log T).
     if !ordered {
-        slices.sort_by { a, b =>
+        spans.sort_by { a, b =>
             if a.file_idx < b.file_idx { .Less } else if a.file_idx > b.file_idx { .Greater }
             else if a.abs_offset < b.abs_offset { .Less } else if a.abs_offset > b.abs_offset { .Greater }
             else { .Equal }
+        }
+    }
+
+    let slices: Vec<WorkSlice> = Vec.with_capacity(total_slices)
+    for si in 0..spans.len() {
+        let sp = spans[si]
+        let off: u64 = 0
+        while off < sp.byte_len {
+            let rem = sp.byte_len - off
+            let chunk = if rem > AUDIT_SLICE_BYTES { AUDIT_SLICE_BYTES } else { rem }
+            slices.push(WorkSlice {
+                file_idx: sp.file_idx,
+                tensor_idx: sp.tensor_idx,
+                kind: sp.kind,
+                abs_offset: sp.abs_offset + off,
+                byte_len: chunk,
+            })
+            off += chunk
         }
     }
 

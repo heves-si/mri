@@ -286,11 +286,11 @@ pub fn parse_gguf_bytes(path: str, file_bytes: u64, buf: [u8]) -> ModelSummary f
         if n_dims > 4u32 {
             fail .InvalidTensor
         }
-        let shape: Vec<u64> = Vec.with_capacity(n_dims.to_u64())
+        let shape = shape_new()
         let elems: u64 = 1
         for _ in 0..n_dims.to_u64() {
             let d = take_u64(buf, mut cur)?
-            shape.push(d)
+            shape_push(mut shape, d)
             elems = elems.checked_mul(d) catch { _ => fail .InvalidTensor }
         }
         let gtype = take_u32(buf, mut cur)?
@@ -301,7 +301,7 @@ pub fn parse_gguf_bytes(path: str, file_bytes: u64, buf: [u8]) -> ModelSummary f
         let dtype_str = ggml_type_name(gtype)
         let spec = ggml_block_spec(gtype)
         let blen: u64 = if spec.1 > 0 && spec.0 > 0 {
-            if spec.0 > 1 && (shape.is_empty() || shape[0] % spec.0 != 0) {
+            if spec.0 > 1 && (shape.len == 0 || shape.dims[0] % spec.0 != 0) {
                 issues.push("tensor `$tname` has an incomplete $dtype_str block")
             }
             let blocks = elems / spec.0
@@ -410,9 +410,10 @@ pub fn read_gguf_header(path: str, fd: std.os.Fd, size: u64) -> ModelSummary nee
     if size < 24 {
         fail .TooShort
     }
-    // Buffered fallback. Append new chunks instead of rereading from offset 0.
+    // Buffered fallback. Start small for compact headers, then jump cleanly past
+    // large tokenizer tables (49k-256k tokens) while appending instead of rereading.
     let limit = if size < MAX_GGUF_HEADER { size } else { MAX_GGUF_HEADER }
-    let win: u64 = if limit < 524_288 { limit } else { 524_288 }
+    let win: u64 = if limit < 131_072 { limit } else { 131_072 }
     let head = std.bytes.Bytes.with_capacity(win)
     loop {
         while head.len() < win {
@@ -425,7 +426,7 @@ pub fn read_gguf_header(path: str, fd: std.os.Fd, size: u64) -> ModelSummary nee
                 if win >= limit {
                     fail .TooShort
                 }
-                let next = win * 2
+                let next: u64 = if win < 2_097_152 { 2_097_152 } else { win * 4 }
                 win = if next > limit { limit } else { next }
                 head.reserve(win - head.len())
                 continue

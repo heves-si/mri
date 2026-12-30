@@ -15,7 +15,7 @@ test:
 	blood test --engine native .
 
 build:
-	blood build --release --lto=thin -o ./$(BIN)
+	blood build --release --lto=full -o ./$(BIN)
 
 bench: build
 	./bench/benchmark.sh "$(SAFETENSORS_SRC)" "$(LLAMA_CPP_SRC)"

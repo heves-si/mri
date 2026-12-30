@@ -73,18 +73,51 @@ pub fn fmt_bpw(payload_bytes: u64, total_params: u64) -> str {
     if frac < 10 { "$whole.0$frac bpw" } else { "$whole.$frac bpw" }
 }
 
-pub fn append_shape(mut out: std.bytes.Bytes, shape: [u64]) {
+/// Inline tensor shape avoiding heap allocations for all 0D-4D tensors
+/// (100% of GGUF tensors and nearly all Safetensors weights). 5D+ spills into `extra`.
+pub struct TensorShape {
+    pub dims: [u64; 4]
+    pub len: u64
+    pub extra: Vec<u64>
+}
+
+pub fn shape_new() -> TensorShape {
+    TensorShape { dims: [0; 4], len: 0, extra: [] }
+}
+
+pub fn shape_push(mut s: TensorShape, d: u64) {
+    if s.len < 4 {
+        s.dims[s.len] = d
+    } else {
+        s.extra.push(d)
+    }
+    s.len += 1
+}
+
+pub fn shape_at(s: TensorShape, idx: u64) -> u64 {
+    if idx < 4 { s.dims[idx] } else { s.extra[idx - 4] }
+}
+
+pub fn shapes_eq(a: TensorShape, b: TensorShape) -> bool {
+    if a.len != b.len { return false }
+    for idx in 0..a.len {
+        if shape_at(a, idx) != shape_at(b, idx) { return false }
+    }
+    true
+}
+
+pub fn append_shape(mut out: std.bytes.Bytes, shape: TensorShape) {
     out.push_byte('[')
-    for idx in 0..shape.len() {
+    for idx in 0..shape.len {
         if idx > 0 {
             out.push_str(", ")
         }
-        out.push_u64(shape[idx])
+        out.push_u64(shape_at(shape, idx))
     }
     out.push_byte(']')
 }
 
-pub fn fmt_shape(shape: [u64]) -> str {
+pub fn fmt_shape(shape: TensorShape) -> str {
     let out = std.bytes.Bytes.new()
     append_shape(mut out, shape)
     std.bytes.Bytes.into_str(move out) ?? "[]"

@@ -8,7 +8,8 @@ All notable changes to `mri` will be documented in this file.
 - Check Safetensors shard assignments against the index. Reject invalid offsets, duplicate names, unknown GGUF tensor types and malformed headers before reading weights.
 - Use `scan --check` to fail on invalid files or an empty inventory and `diff --check` to fail on structural changes.
 - Audits report coverage and skipped bytes. Invalid layouts and zero coverage now fail. Use `--require-full` for complete coverage and `--allow-zero` for intentionally zero-initialized weights.
-- Stream Safetensors headers, avoid allocating GGUF vocabulary arrays, map single-file GGUF inspection headers, eliminate per-tensor duplicate-check string clones and temporary formatting buffers, and tune weight-audit worker slices to 128 KiB. Run `mri demo` to try verification and auditing in memory.
+- Stream Safetensors headers, store 0D–4D tensor shapes inline (eliminating per-tensor heap allocations), avoid allocating GGUF vocabulary arrays, map single-file GGUF inspection headers, add `u32x8`/`u8x32` SIMD unsigned-max kernels for F32/FP8 audits, sort tensors before slicing (`O(T log T)`), coalesce worker results in registers, and tune worker slices to 128 KiB with Full LTO (877 KiB binary). Run `mri demo` to try verification and auditing in memory.
+- Verify the zero-network / zero-exec binary seal in CI alongside upstream conformance tests and native head-to-head benchmarks.
 - Exclude alignment padding from bits per weight and include quantization scales in KV estimates. Report unknown cache sizes when dimensions are missing.
 - Require a matching SHA-256 checksum in the release installer. Download errors stop installation instead of silently building main.
 - Replace standalone performance fixtures with [upstream tests and native head-to-head benchmarks](bench/README.md).

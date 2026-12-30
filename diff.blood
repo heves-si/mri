@@ -18,24 +18,12 @@ pub struct ModelDiff {
     pub bytes_b: u64
 }
 
-priv fn shapes_equal(a: [u64], b: [u64]) -> bool {
-    if a.len() != b.len() {
-        return false
-    }
-    for idx in 0..a.len() {
-        if a[idx] != b[idx] {
-            return false
-        }
-    }
-    true
-}
-
 pub fn diff_models(a: ModelSummary, b: ModelSummary) -> ModelDiff {
-    let idx_a: Map<str, u64> = Map.new()
+    let idx_a: Map<str, u64> = Map.with_capacity(a.tensors.len())
     for i in 0..a.tensors.len() {
         idx_a.insert(a.tensors[i].name.clone(), i)
     }
-    let idx_b: Map<str, u64> = Map.new()
+    let idx_b: Map<str, u64> = Map.with_capacity(b.tensors.len())
     for i in 0..b.tensors.len() {
         idx_b.insert(b.tensors[i].name.clone(), i)
     }
@@ -50,7 +38,7 @@ pub fn diff_models(a: ModelSummary, b: ModelSummary) -> ModelDiff {
         if idx_b.lookup(ta.name) is .Some(j) {
             let tb = b.tensors[j]
             let same_dtype = ta.dtype == tb.dtype
-            let same_shape = shapes_equal(ta.shape.view_of(), tb.shape.view_of())
+            let same_shape = shapes_eq(ta.shape, tb.shape)
             if same_dtype && same_shape {
                 unchanged += 1
             } else {
@@ -61,8 +49,8 @@ pub fn diff_models(a: ModelSummary, b: ModelSummary) -> ModelDiff {
                 } else {
                     "shape"
                 }
-                let sa = fmt_shape(ta.shape.view_of())
-                let sb = fmt_shape(tb.shape.view_of())
+                let sa = fmt_shape(ta.shape)
+                let sb = fmt_shape(tb.shape)
                 changed.push(TensorChange {
                     name: ta.name.clone(),
                     kind,
@@ -131,7 +119,7 @@ pub fn format_diff_report(path_a: str, path_b: str, d: ModelDiff, show_all: bool
             out.push_str("  ... and ${d.changed.len() - limit_show} more (pass --all)\n")
         }
     }
-    out.to_str() ?? ""
+    std.bytes.Bytes.into_str(move out) ?? ""
 }
 
 pub fn format_diff_json(path_a: str, path_b: str, d: ModelDiff) -> str {
@@ -164,5 +152,5 @@ pub fn format_diff_json(path_a: str, path_b: str, d: ModelDiff) -> str {
         out.push_str("{\"name\": \"${json_escape(ch.name)}\", \"kind\": \"${ch.kind}\", \"detail\": \"${json_escape(ch.detail)}\"}")
     }
     out.push_str("]\n}\n")
-    out.to_str() ?? "{}"
+    std.bytes.Bytes.into_str(move out) ?? "{}"
 }

@@ -490,3 +490,39 @@ test "parsers reject duplicate tensor names in sorted and unsorted headers" {
     }
     assert (try parse_gguf_bytes("g", 1024, b.view_of())).ok() is .None
 }
+
+test "inline shapes preserve 5D tensors and SIMD f32/fp8 scanners match scalar rules" {
+    let hdr = "{\"conv5d\":{\"dtype\":\"F32\",\"shape\":[1,2,3,4,5],\"data_offsets\":[0,480]}}"
+    let m = parse_safetensors_header("5d", hdr.len() + 8 + 480, hdr)?
+    assert m.tensors.len() == 1 && m.total_params == 120
+    assert fmt_shape(m.tensors[0].shape) == "[1, 2, 3, 4, 5]"
+
+    // Exercise SIMD F32 (>16 KiB block + tail) with -0.0, +Inf, -Inf, qNaN, sNaN
+    let f32b = std.bytes.Bytes.with_capacity(16644)
+    for _ in 0..4161 { push_u32_le(mut f32b, 0x8000_0000u32) } // all -0.0
+    let st0 = scan_float_buffer(.F32, f32b.view_of())
+    assert st0.nan_count == 0 && st0.inf_count == 0 && !st0.any_nonzero
+    let raw32 = std.bytes.Bytes.into_vec(move f32b)
+    // Inject +Inf at index 0, -Inf at index 4096 (block 2), NaN at tail index 4160
+    raw32[2] = 0x80u8; raw32[3] = 0x7Fu8
+    raw32[16386] = 0x80u8; raw32[16387] = 0xFFu8
+    raw32[16640] = 0x01u8; raw32[16642] = 0xC0u8; raw32[16643] = 0x7Fu8
+    let st1 = scan_float_buffer(.F32, raw32.view_of())
+    assert st1.nan_count == 1 && st1.inf_count == 2 && st1.any_nonzero
+
+    // Exercise SIMD F8_E5M2 and F8_E4M3 (>16 KiB block + tail)
+    let f8: Vec<u8> = Vec.with_capacity(16515)
+    for _ in 0..16515 { f8.push(0x80u8) } // all -0.0
+    let e5_0 = scan_float_buffer(.F8E5M2, f8.view_of())
+    let e4_0 = scan_float_buffer(.F8E4M3, f8.view_of())
+    assert e5_0.nan_count == 0 && e5_0.inf_count == 0 && !e5_0.any_nonzero
+    assert e4_0.nan_count == 0 && e4_0.inf_count == 0 && !e4_0.any_nonzero
+    f8[0] = 0x7Cu8     // E5M2 +Inf, E4M3 finite
+    f8[31] = 0xFCu8    // E5M2 -Inf, E4M3 finite
+    f8[16500] = 0x7Fu8 // E5M2 NaN, E4M3 NaN
+    f8[16514] = 0xFFu8 // tail: E5M2 NaN, E4M3 NaN
+    let e5_1 = scan_float_buffer(.F8E5M2, f8.view_of())
+    let e4_1 = scan_float_buffer(.F8E4M3, f8.view_of())
+    assert e5_1.nan_count == 2 && e5_1.inf_count == 2 && e5_1.any_nonzero
+    assert e4_1.nan_count == 2 && e4_1.inf_count == 0 && e4_1.any_nonzero
+}
