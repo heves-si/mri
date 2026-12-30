@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="docs/assets/mri.svg" alt="mri" width="230">
+<img src="docs/assets/mri.svg?v=e90ab35" alt="mri" width="230">
 
 **Zero-dependency checkpoint inspector and weight auditor for GGUF and Safetensors, written in pure [Blood](https://blood-lang.org).**
 
